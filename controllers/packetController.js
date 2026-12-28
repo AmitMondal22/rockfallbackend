@@ -1,5 +1,5 @@
 const { Op } = require('sequelize');
-const { DecodedPacket, Device, Telemetry, sequelize } = require('../db/models');
+const { Device, Telemetry, sequelize } = require('../db/models');
 const {
   PayloadDecodeError,
   decodePayloadWithMeta,
@@ -33,15 +33,26 @@ const parseReceivedAt = (body = {}) => {
   return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
 };
 
-const resolveSource = (body = {}) => {
+const resolveTelemetrySource = (body = {}) => {
   if (body.source) {
     const normalized = String(body.source).toUpperCase();
-    if (['API', 'LORAWAN', 'HTTP', 'MQTT'].includes(normalized)) return normalized;
+    if (['HTTP', 'LORAWAN', 'MQTT'].includes(normalized)) return normalized;
   }
-  if (body.deviceInfo || body.end_device_ids || body.uplink_message || body.devEUI || body.dev_eui) {
-    return 'LORAWAN';
-  }
-  return 'API';
+  return 'LORAWAN';
+};
+
+const parseBattery = (body = {}) => {
+  const raw = body.battery ?? body.bv ?? body.batteryLevel ?? body.object?.battery;
+  if (raw === undefined || raw === null || raw === '') return null;
+  const num = parseFloat(raw);
+  return Number.isNaN(num) ? null : num;
+};
+
+const parseCsq = (body = {}) => {
+  const raw = body.csq ?? body.object?.csq;
+  if (raw === undefined || raw === null || raw === '') return null;
+  const num = parseInt(raw, 10);
+  return Number.isNaN(num) ? null : num;
 };
 
 const findOrCreateDevice = async ({ deviceId, devEui, deviceName, source }) => {
@@ -63,7 +74,7 @@ const findOrCreateDevice = async ({ deviceId, devEui, deviceName, source }) => {
     const commType = ['HTTP', 'LORAWAN', 'MQTT', 'HYBRID'].includes(source) ? source : 'LORAWAN';
     device = await Device.create({
       id: newId,
-      name: deviceName ? String(deviceName).trim() : `Sensor Device ${newId}`,
+      name: deviceName ? String(deviceName).trim() : `LoRaWAN Device ${newId}`,
       dev_eui: devEui || null,
       communication_type: commType,
       status: 'ONLINE'
@@ -73,9 +84,20 @@ const findOrCreateDevice = async ({ deviceId, devEui, deviceName, source }) => {
   return device;
 };
 
+const buildRawPayload = ({ raw_base64, raw_hex, packet_type_code, flags_byte, f_port, rssi, snr, decoded }) => ({
+  ...decoded,
+  packet_type_code,
+  flags_byte,
+  raw_base64,
+  raw_hex,
+  f_port,
+  rssi,
+  snr
+});
+
 /**
  * POST /api/packets/decode
- * Decode a 21-byte v2 base64 payload without storing it.
+ * Decode a 21-byte v2 base64 payload and print to console without storing.
  */
 const decodeOnly = (req, res, next) => {
   try {
@@ -111,7 +133,7 @@ const decodeOnly = (req, res, next) => {
 
 /**
  * POST /api/packets/ingest
- * Decode, destructure, and store a 21-byte v2 base64 payload in PostgreSQL.
+ * Decode, destructure, and store directly into the existing Device & Telemetry tables.
  */
 const ingestPacket = async (req, res, next) => {
   try {
@@ -131,8 +153,10 @@ const ingestPacket = async (req, res, next) => {
     const { deviceId, devEui } = extractDeviceIdentifier(body);
     const deviceName = body.deviceInfo?.deviceName || body.deviceName || null;
     const { f_port, rssi, snr } = extractRadioMeta(body);
-    const source = resolveSource(body);
+    const source = resolveTelemetrySource(body);
     const receivedAt = parseReceivedAt(body);
+    const battery = parseBattery(body);
+    const csq = parseCsq(body);
 
     console.log('------------------------------------------------------');
     console.log(
@@ -142,22 +166,48 @@ const ingestPacket = async (req, res, next) => {
     console.log('[Packet Decoded]', JSON.stringify(decoded, null, 2));
     console.log('------------------------------------------------------');
 
+    if (!deviceId && !devEui) {
+      return res.status(400).json({
+        success: false,
+        message: 'Missing device_id or devEUI. Provide a device identifier to store in devices/telemetry, or use POST /api/packets/decode to decode only.'
+      });
+    }
+
     const device = await findOrCreateDevice({ deviceId, devEui, deviceName, source });
 
-    const packet = await DecodedPacket.create({
-      device_id: device ? device.id : null,
+    const effectiveBattery = battery !== null ? battery : null;
+    const effectiveCsq = csq !== null ? csq : null;
+    const durationMs = packet_type_code <= 3 ? (decoded.motion_duration_ms ?? null) : null;
+    const peaks = packet_type_code <= 3 ? (decoded.peak_crossings ?? null) : null;
+
+    const rawPayload = buildRawPayload({
       raw_base64,
       raw_hex,
+      packet_type_code,
+      flags_byte,
+      f_port,
+      rssi,
+      snr,
+      decoded
+    });
+
+    // Store directly in existing Telemetry table (dedicated columns + raw_payload JSONB)
+    const telemetry = await Telemetry.create({
+      device_id: device.id,
+      uid: device.id,
+      battery: effectiveBattery,
+      csq: effectiveCsq,
+      event_type: decoded.packet_type,
       version: decoded.version,
       packet_type_code,
       packet_type: decoded.packet_type,
       sequence: decoded.sequence,
-      peak_g: decoded.peak_g,
-      x_g: decoded.x_g,
-      y_g: decoded.y_g,
-      z_g: decoded.z_g,
-      roll_deg: decoded.roll_deg,
-      pitch_deg: decoded.pitch_deg,
+      peak_g: decoded.peak_g ?? null,
+      x_g: decoded.x_g ?? null,
+      y_g: decoded.y_g ?? null,
+      z_g: decoded.z_g ?? null,
+      roll_deg: decoded.roll_deg ?? null,
+      pitch_deg: decoded.pitch_deg ?? null,
       flags_byte,
       fifo_full: decoded.fifo_full,
       sensor_error: decoded.sensor_error,
@@ -167,75 +217,104 @@ const ingestPacket = async (req, res, next) => {
       sensor_asleep: decoded.sensor_asleep,
       tilt_unstable: decoded.tilt_unstable,
       extended_window: decoded.extended_window,
+      duration_ms: durationMs,
+      motion_duration_ms: packet_type_code <= 3 ? (decoded.motion_duration_ms ?? null) : null,
+      peaks,
+      peak_crossings: packet_type_code <= 3 ? (decoded.peak_crossings ?? null) : null,
+      sample_count: packet_type_code <= 3 ? (decoded.sample_count ?? null) : null,
+      event_count: packet_type_code >= 4 ? (decoded.event_count ?? null) : null,
+      valid_captures: packet_type_code >= 4 ? (decoded.valid_captures ?? null) : null,
+      invalid_captures: packet_type_code >= 4 ? (decoded.invalid_captures ?? null) : null,
+      dropped_packets: decoded.dropped_packets ?? null,
+      f_port,
+      rssi,
+      snr,
+      energy_g2: null,
+      mean_g: null,
+      raw_base64,
+      raw_hex,
+      raw_payload: rawPayload,
+      source,
+      timestamp: receivedAt
+    });
+
+    // Update existing Device parameters (keep CSQ separate from LoRaWAN RSSI)
+    device.last_seen = receivedAt;
+    if (battery !== null) device.battery = battery;
+    if (csq !== null) device.csq = csq;
+    if (rssi !== null) device.rssi = rssi;
+    if (snr !== null) device.snr = snr;
+    if (f_port !== null) device.f_port = f_port;
+    device.last_packet_type = decoded.packet_type;
+    device.last_sequence = decoded.sequence;
+    device.x_g = decoded.x_g ?? null;
+    device.y_g = decoded.y_g ?? null;
+    device.z_g = decoded.z_g ?? null;
+    device.roll_deg = decoded.roll_deg ?? null;
+    device.pitch_deg = decoded.pitch_deg ?? null;
+    device.dropped_packets = decoded.dropped_packets ?? null;
+    if (device.status !== 'ALERT') device.status = 'ONLINE';
+    device.last_event = {
+      type: decoded.packet_type,
+      packet_type: decoded.packet_type,
+      packet_type_code,
+      version: decoded.version,
+      sequence: decoded.sequence,
+      peak_g: decoded.peak_g,
+      x_g: decoded.x_g,
+      y_g: decoded.y_g,
+      z_g: decoded.z_g,
+      roll_deg: decoded.roll_deg,
+      pitch_deg: decoded.pitch_deg,
+      duration_ms: packet_type_code <= 3 ? decoded.motion_duration_ms : null,
       motion_duration_ms: packet_type_code <= 3 ? decoded.motion_duration_ms : null,
+      peaks: packet_type_code <= 3 ? decoded.peak_crossings : null,
       peak_crossings: packet_type_code <= 3 ? decoded.peak_crossings : null,
       sample_count: packet_type_code <= 3 ? decoded.sample_count : null,
       event_count: packet_type_code >= 4 ? decoded.event_count : null,
       valid_captures: packet_type_code >= 4 ? decoded.valid_captures : null,
       invalid_captures: packet_type_code >= 4 ? decoded.invalid_captures : null,
       dropped_packets: decoded.dropped_packets,
+      flags_byte,
       f_port,
       rssi,
       snr,
-      source,
-      raw_metadata: body,
-      received_at: receivedAt
-    });
+      raw_hex,
+      raw_base64,
+      flags: {
+        fifo_full: decoded.fifo_full,
+        sensor_error: decoded.sensor_error,
+        sensor_clipped: decoded.sensor_clipped,
+        reference_or_angle_invalid: decoded.reference_or_angle_invalid,
+        auto_sleep_enabled: decoded.auto_sleep_enabled,
+        sensor_asleep: decoded.sensor_asleep,
+        tilt_unstable: decoded.tilt_unstable,
+        extended_window: decoded.extended_window
+      },
+      timestamp: receivedAt
+    };
+    await device.save();
 
-    if (device) {
-      device.last_seen = receivedAt;
-      if (device.status !== 'ALERT') {
-        device.status = 'ONLINE';
-      }
-      if (rssi !== null) {
-        device.csq = rssi;
-      }
-      device.last_event = {
-        type: decoded.packet_type,
-        sequence: decoded.sequence,
-        peak_g: decoded.peak_g,
-        roll_deg: decoded.roll_deg,
-        pitch_deg: decoded.pitch_deg,
-        duration_ms: packet_type_code <= 3 ? decoded.motion_duration_ms : null,
-        timestamp: receivedAt
-      };
-      await device.save();
-
-      // Optional opt-in mirror to legacy telemetry table & alert engine for event packets
-      if (body.sync_telemetry === true && packet_type_code <= 3) {
-        const telemetrySource = ['HTTP', 'LORAWAN', 'MQTT'].includes(source) ? source : 'LORAWAN';
-        const telemetry = await Telemetry.create({
-          device_id: device.id,
-          uid: device.id,
-          battery: device.battery,
-          csq: rssi !== null ? rssi : device.csq,
-          event_type: decoded.packet_type,
-          peak_g: decoded.peak_g,
-          duration_ms: decoded.motion_duration_ms || 0,
-          peaks: decoded.peak_crossings || 0,
-          energy_g2: 0,
-          mean_g: 0,
-          raw_payload: { raw_base64, raw_hex, ...decoded },
-          source: telemetrySource,
-          timestamp: receivedAt
-        });
-        await evaluateTelemetryAlerts(telemetry, device);
-      }
-    }
-
+    // Real-time WebSocket broadcast matching existing telemetry/LoRaWAN format
     broadcast({
-      type: 'decoded_packet',
-      event: 'PACKET_RECEIVED',
+      type: 'device_update',
+      event: 'TELEMETRY_RECEIVED',
       source,
-      deviceId: device ? device.id : null,
-      data: packet,
+      deviceId: device.id,
+      data: telemetry,
       timestamp: new Date().toISOString()
     });
 
+    // Evaluate Alert Engine for event packets (IMPACT / MOTION / OTHER_EVENT)
+    if (packet_type_code <= 3) {
+      await evaluateTelemetryAlerts(telemetry, device);
+    }
+
     return res.status(201).json({
       success: true,
-      message: 'Packet decoded and stored successfully',
-      packet,
+      message: 'Packet decoded and stored in device telemetry successfully',
+      device_id: device.id,
+      telemetry,
       decoded
     });
   } catch (error) {
@@ -247,8 +326,34 @@ const ingestPacket = async (req, res, next) => {
 };
 
 /**
+ * POST /api/packets/chirpstack (alias: /api/packets/chirpstack/webhook)
+ * Dedicated ChirpStack v3/v4 HTTP integration webhook.
+ * ChirpStack appends ?event=up|join|status|ack|txack|log; non-uplink events return 200 safely.
+ */
+const handleChirpStackWebhook = async (req, res, next) => {
+  const event = String(req.query.event || 'up').toLowerCase();
+
+  if (event !== 'up') {
+    console.log(`[ChirpStack Webhook] Ignored event=${event}`, JSON.stringify(req.body || {}));
+    return res.status(200).json({
+      success: true,
+      ignored: true,
+      event,
+      message: `Ignored non-uplink ChirpStack event: ${event}`
+    });
+  }
+
+  req.body = {
+    ...(req.body || {}),
+    source: 'LORAWAN'
+  };
+
+  return ingestPacket(req, res, next);
+};
+
+/**
  * GET /api/packets
- * List stored decoded packets with filtering and pagination.
+ * List stored v2 decoded packets from the existing telemetry table.
  */
 const getDecodedPackets = async (req, res, next) => {
   try {
@@ -264,30 +369,66 @@ const getDecodedPackets = async (req, res, next) => {
     } = req.query;
 
     const whereClause = {};
+    const andConditions = [
+      {
+        [Op.or]: [
+          { version: 2 },
+          sequelize.where(sequelize.literal("raw_payload->>'version'"), '2')
+        ]
+      }
+    ];
+
     if (device_id) whereClause.device_id = device_id;
-    if (packet_type) whereClause.packet_type = String(packet_type).toUpperCase();
+    if (packet_type) {
+      const upperType = String(packet_type).toUpperCase();
+      andConditions.push({
+        [Op.or]: [
+          { packet_type: upperType },
+          { event_type: upperType }
+        ]
+      });
+    }
     if (source) whereClause.source = String(source).toUpperCase();
-    if (sequence !== undefined) whereClause.sequence = parseInt(sequence, 10);
+    if (sequence !== undefined) {
+      const seqNum = parseInt(sequence, 10);
+      andConditions.push({
+        [Op.or]: [
+          { sequence: seqNum },
+          sequelize.where(sequelize.literal("raw_payload->>'sequence'"), String(seqNum))
+        ]
+      });
+    }
 
     for (const flag of FLAG_FILTER_FIELDS) {
       if (req.query[flag] !== undefined) {
-        whereClause[flag] = req.query[flag] === true || req.query[flag] === 'true';
+        const expectedBool = req.query[flag] === true || req.query[flag] === 'true';
+        const expectedStr = expectedBool ? 'true' : 'false';
+        andConditions.push({
+          [Op.or]: [
+            { [flag]: expectedBool },
+            sequelize.where(sequelize.literal(`raw_payload->>'${flag}'`), expectedStr)
+          ]
+        });
       }
     }
 
     if (startDate || endDate) {
-      whereClause.received_at = {};
-      if (startDate) whereClause.received_at[Op.gte] = new Date(startDate);
-      if (endDate) whereClause.received_at[Op.lte] = new Date(endDate);
+      whereClause.timestamp = {};
+      if (startDate) whereClause.timestamp[Op.gte] = new Date(startDate);
+      if (endDate) whereClause.timestamp[Op.lte] = new Date(endDate);
+    }
+
+    if (andConditions.length > 0) {
+      whereClause[Op.and] = andConditions;
     }
 
     const parsedPage = Math.max(1, parseInt(page, 10) || 1);
     const parsedLimit = Math.min(200, Math.max(1, parseInt(limit, 10) || 50));
     const offset = (parsedPage - 1) * parsedLimit;
 
-    const { count, rows: packets } = await DecodedPacket.findAndCountAll({
+    const { count, rows: packets } = await Telemetry.findAndCountAll({
       where: whereClause,
-      order: [['received_at', 'DESC'], ['id', 'DESC']],
+      order: [['timestamp', 'DESC'], ['id', 'DESC']],
       limit: parsedLimit,
       offset,
       include: [{ model: Device, as: 'device', attributes: ['id', 'name', 'dev_eui', 'location'] }]
@@ -308,55 +449,63 @@ const getDecodedPackets = async (req, res, next) => {
 
 /**
  * GET /api/packets/stats
- * Aggregated metrics across stored decoded packets.
+ * Aggregated metrics across stored v2 decoded packets in telemetry.
  */
 const getPacketStats = async (req, res, next) => {
   try {
     const { device_id, startDate, endDate } = req.query;
-    const whereClause = {};
+    const whereClause = {
+      [Op.and]: [
+        {
+          [Op.or]: [
+            { version: 2 },
+            sequelize.where(sequelize.literal("raw_payload->>'version'"), '2')
+          ]
+        }
+      ]
+    };
 
     if (device_id) whereClause.device_id = device_id;
     if (startDate || endDate) {
-      whereClause.received_at = {};
-      if (startDate) whereClause.received_at[Op.gte] = new Date(startDate);
-      if (endDate) whereClause.received_at[Op.lte] = new Date(endDate);
+      whereClause.timestamp = {};
+      if (startDate) whereClause.timestamp[Op.gte] = new Date(startDate);
+      if (endDate) whereClause.timestamp[Op.lte] = new Date(endDate);
     }
 
     const [byType, summaryRows, latestPacket] = await Promise.all([
-      DecodedPacket.findAll({
+      Telemetry.findAll({
         where: whereClause,
         attributes: [
-          'packet_type',
+          'event_type',
           [sequelize.fn('COUNT', sequelize.col('id')), 'count']
         ],
-        group: ['packet_type'],
+        group: ['event_type'],
         raw: true
       }),
-      DecodedPacket.findAll({
+      Telemetry.findAll({
         where: whereClause,
         attributes: [
           [sequelize.fn('COUNT', sequelize.col('id')), 'total_packets'],
           [sequelize.fn('MAX', sequelize.col('peak_g')), 'max_peak_g'],
-          [sequelize.fn('SUM', sequelize.col('dropped_packets')), 'total_dropped_packets'],
-          [sequelize.literal('COUNT(*) FILTER (WHERE sensor_error = true)'), 'sensor_error_count'],
-          [sequelize.literal('COUNT(*) FILTER (WHERE fifo_full = true)'), 'fifo_full_count'],
-          [sequelize.literal('COUNT(*) FILTER (WHERE sensor_clipped = true)'), 'sensor_clipped_count'],
-          [sequelize.literal('COUNT(*) FILTER (WHERE tilt_unstable = true)'), 'tilt_unstable_count'],
-          [sequelize.literal('COUNT(*) FILTER (WHERE sensor_asleep = true)'), 'sensor_asleep_count']
+          [sequelize.literal("COALESCE(SUM(COALESCE(dropped_packets, (raw_payload->>'dropped_packets')::int)), 0)"), 'total_dropped_packets'],
+          [sequelize.literal("COUNT(*) FILTER (WHERE COALESCE(sensor_error, (raw_payload->>'sensor_error')::boolean) = true)"), 'sensor_error_count'],
+          [sequelize.literal("COUNT(*) FILTER (WHERE COALESCE(fifo_full, (raw_payload->>'fifo_full')::boolean) = true)"), 'fifo_full_count'],
+          [sequelize.literal("COUNT(*) FILTER (WHERE COALESCE(sensor_clipped, (raw_payload->>'sensor_clipped')::boolean) = true)"), 'sensor_clipped_count'],
+          [sequelize.literal("COUNT(*) FILTER (WHERE COALESCE(tilt_unstable, (raw_payload->>'tilt_unstable')::boolean) = true)"), 'tilt_unstable_count'],
+          [sequelize.literal("COUNT(*) FILTER (WHERE COALESCE(sensor_asleep, (raw_payload->>'sensor_asleep')::boolean) = true)"), 'sensor_asleep_count']
         ],
         raw: true
       }),
-      DecodedPacket.findOne({
+      Telemetry.findOne({
         where: whereClause,
-        order: [['received_at', 'DESC'], ['id', 'DESC']],
-        attributes: ['id', 'device_id', 'packet_type', 'sequence', 'peak_g', 'roll_deg', 'pitch_deg', 'received_at']
+        order: [['timestamp', 'DESC'], ['id', 'DESC']]
       })
     ]);
 
     const summary = summaryRows[0] || {};
     const countByType = {};
     for (const row of byType) {
-      countByType[row.packet_type] = parseInt(row.count, 10) || 0;
+      countByType[row.event_type] = parseInt(row.count, 10) || 0;
     }
 
     return res.json({
@@ -383,21 +532,37 @@ const getPacketStats = async (req, res, next) => {
 
 /**
  * GET /api/packets/latest/:deviceId
- * Get latest decoded packet for a given device.
+ * Get latest decoded packet for a device from telemetry.
  */
 const getLatestPacketByDevice = async (req, res, next) => {
   try {
     const { deviceId } = req.params;
     const { packet_type } = req.query;
 
-    const whereClause = { device_id: deviceId };
+    const whereClause = {
+      device_id: deviceId,
+      [Op.and]: [
+        {
+          [Op.or]: [
+            { version: 2 },
+            sequelize.where(sequelize.literal("raw_payload->>'version'"), '2')
+          ]
+        }
+      ]
+    };
     if (packet_type) {
-      whereClause.packet_type = String(packet_type).toUpperCase();
+      const upperType = String(packet_type).toUpperCase();
+      whereClause[Op.and].push({
+        [Op.or]: [
+          { packet_type: upperType },
+          { event_type: upperType }
+        ]
+      });
     }
 
-    const packet = await DecodedPacket.findOne({
+    const packet = await Telemetry.findOne({
       where: whereClause,
-      order: [['received_at', 'DESC'], ['id', 'DESC']],
+      order: [['timestamp', 'DESC'], ['id', 'DESC']],
       include: [{ model: Device, as: 'device', attributes: ['id', 'name', 'dev_eui', 'location'] }]
     });
 
@@ -416,7 +581,7 @@ const getLatestPacketByDevice = async (req, res, next) => {
 
 /**
  * GET /api/packets/:id
- * Get a single stored decoded packet by ID.
+ * Get a single telemetry packet record by ID.
  */
 const getDecodedPacketById = async (req, res, next) => {
   try {
@@ -425,7 +590,7 @@ const getDecodedPacketById = async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'Invalid packet ID.' });
     }
 
-    const packet = await DecodedPacket.findByPk(id, {
+    const packet = await Telemetry.findByPk(id, {
       include: [{ model: Device, as: 'device', attributes: ['id', 'name', 'dev_eui', 'location'] }]
     });
 
@@ -441,7 +606,7 @@ const getDecodedPacketById = async (req, res, next) => {
 
 /**
  * DELETE /api/packets/:id
- * Delete a stored decoded packet by ID.
+ * Delete a stored telemetry packet record by ID.
  */
 const deleteDecodedPacket = async (req, res, next) => {
   try {
@@ -450,7 +615,7 @@ const deleteDecodedPacket = async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'Invalid packet ID.' });
     }
 
-    const packet = await DecodedPacket.findByPk(id);
+    const packet = await Telemetry.findByPk(id);
     if (!packet) {
       return res.status(404).json({ success: false, message: 'Decoded packet not found.' });
     }
@@ -460,33 +625,6 @@ const deleteDecodedPacket = async (req, res, next) => {
   } catch (error) {
     return next(error);
   }
-};
-
-/**
- * POST /api/packets/chirpstack (alias: /api/packets/chirpstack/webhook)
- * Dedicated ChirpStack v3/v4 HTTP integration webhook.
- * ChirpStack appends ?event=up|join|status|ack|txack|log; non-uplink events return 200 safely.
- */
-const handleChirpStackWebhook = async (req, res, next) => {
-  const event = String(req.query.event || 'up').toLowerCase();
-
-  if (event !== 'up') {
-    console.log(`[ChirpStack Webhook] Ignored event=${event}`, JSON.stringify(req.body || {}));
-    return res.status(200).json({
-      success: true,
-      ignored: true,
-      event,
-      message: `Ignored non-uplink ChirpStack event: ${event}`
-    });
-  }
-
-  // Ensure source is marked as LORAWAN for ChirpStack webhooks
-  req.body = {
-    ...(req.body || {}),
-    source: 'LORAWAN'
-  };
-
-  return ingestPacket(req, res, next);
 };
 
 module.exports = {

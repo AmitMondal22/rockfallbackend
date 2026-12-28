@@ -437,8 +437,23 @@ const getStats = async (req, res, next) => {
     const peakGMap = new Map();
     const batteryMap = new Map();
     const energyMap = new Map();
+    const csqMap = new Map();
+    const rssiMap = new Map();
+    const snrMap = new Map();
+    const rollMap = new Map();
+    const pitchMap = new Map();
+    const xGMap = new Map();
+    const yGMap = new Map();
+    const zGMap = new Map();
+    const droppedMap = new Map();
     const alertMap = new Map();
     const eventFreqMap = new Map();
+
+    const numVal = (v) => {
+      if (v === undefined || v === null || v === '') return null;
+      const n = parseFloat(v);
+      return Number.isNaN(n) ? null : n;
+    };
 
     telemetries.forEach(t => {
       const rawDate = t.timestamp || t.created_at || t.createdAt;
@@ -448,29 +463,63 @@ const getStats = async (req, res, next) => {
       const bucketMs = Math.floor(timeMs / windowMs) * windowMs;
       if (isNaN(bucketMs)) return;
       const bucketIso = new Date(bucketMs).toISOString();
+      const rp = (t.raw_payload && typeof t.raw_payload === 'object') ? t.raw_payload : {};
 
-      const currentPeak = peakGMap.get(bucketIso) || 0;
-      if ((parseFloat(t.peak_g) || 0) > currentPeak) peakGMap.set(bucketIso, parseFloat(t.peak_g));
+      const peakGVal = numVal(t.peak_g ?? rp.peak_g);
+      if (peakGVal !== null) {
+        const currentPeak = peakGMap.has(bucketIso) ? peakGMap.get(bucketIso) : -Infinity;
+        if (peakGVal > currentPeak) peakGMap.set(bucketIso, peakGVal);
+      }
 
-      if (t.battery !== undefined && t.battery !== null) {
-        batteryMap.set(bucketIso, parseFloat(t.battery));
+      const battVal = numVal(t.battery ?? rp.battery);
+      if (battVal !== null) batteryMap.set(bucketIso, battVal);
+
+      const energyVal = numVal(t.energy_g2 ?? rp.energy_g2);
+      if (energyVal !== null) {
+        const curEnergy = energyMap.has(bucketIso) ? energyMap.get(bucketIso) : -Infinity;
+        if (energyVal > curEnergy) energyMap.set(bucketIso, energyVal);
       }
-      if (t.energy_g2 !== undefined && t.energy_g2 !== null) {
-        const curEnergy = energyMap.get(bucketIso) || 0;
-        if (parseFloat(t.energy_g2) > curEnergy) energyMap.set(bucketIso, parseFloat(t.energy_g2));
-      }
+
+      const csqVal = numVal(t.csq);
+      if (csqVal !== null) csqMap.set(bucketIso, csqVal);
+
+      const rssiVal = numVal(t.rssi ?? rp.rssi);
+      if (rssiVal !== null) rssiMap.set(bucketIso, rssiVal);
+
+      const snrVal = numVal(t.snr ?? rp.snr);
+      if (snrVal !== null) snrMap.set(bucketIso, snrVal);
+
+      const rollVal = numVal(t.roll_deg ?? rp.roll_deg);
+      if (rollVal !== null) rollMap.set(bucketIso, rollVal);
+
+      const pitchVal = numVal(t.pitch_deg ?? rp.pitch_deg);
+      if (pitchVal !== null) pitchMap.set(bucketIso, pitchVal);
+
+      const xVal = numVal(t.x_g ?? rp.x_g);
+      if (xVal !== null) xGMap.set(bucketIso, xVal);
+
+      const yVal = numVal(t.y_g ?? rp.y_g);
+      if (yVal !== null) yGMap.set(bucketIso, yVal);
+
+      const zVal = numVal(t.z_g ?? rp.z_g);
+      if (zVal !== null) zGMap.set(bucketIso, zVal);
+
+      const dropVal = numVal(t.dropped_packets ?? rp.dropped_packets);
+      if (dropVal !== null) droppedMap.set(bucketIso, (droppedMap.get(bucketIso) || 0) + dropVal);
 
       // Event frequency breakdown
-      const evtType = (t.event_type || 'OTHER').toUpperCase();
+      const evtType = (t.packet_type || t.event_type || 'OTHER').toUpperCase();
       if (!eventFreqMap.has(bucketIso)) {
-        eventFreqMap.set(bucketIso, { rockfall: 0, motion: 0, human: 0, heartbeat: 0, other: 0, alerts: 0, total: 0 });
+        eventFreqMap.set(bucketIso, { rockfall: 0, impact: 0, motion: 0, human: 0, heartbeat: 0, periodic: 0, other: 0, alerts: 0, total: 0 });
       }
       const freq = eventFreqMap.get(bucketIso);
       freq.total++;
       if (evtType.includes('ROCK')) freq.rockfall++;
+      else if (evtType.includes('IMPACT')) { freq.impact++; freq.rockfall++; }
       else if (evtType.includes('HUMAN')) freq.human++;
       else if (evtType.includes('MOTION')) freq.motion++;
       else if (evtType.includes('HEART')) freq.heartbeat++;
+      else if (evtType.includes('PERIODIC') || evtType.includes('BOOT')) freq.periodic++;
       else freq.other++;
     });
 
@@ -485,35 +534,31 @@ const getStats = async (req, res, next) => {
       alertMap.set(bucketIso, (alertMap.get(bucketIso) || 0) + 1);
 
       if (!eventFreqMap.has(bucketIso)) {
-        eventFreqMap.set(bucketIso, { rockfall: 0, motion: 0, human: 0, heartbeat: 0, other: 0, alerts: 0, total: 0 });
+        eventFreqMap.set(bucketIso, { rockfall: 0, impact: 0, motion: 0, human: 0, heartbeat: 0, periodic: 0, other: 0, alerts: 0, total: 0 });
       }
       eventFreqMap.get(bucketIso).alerts++;
     });
 
-    const peakG = Array.from(peakGMap.entries()).map(([_time, _value]) => ({
+    const toSeries = (map) => Array.from(map.entries()).map(([_time, _value]) => ({
       _time,
       _value,
       time: _time,
       value: _value
     }));
-    const battery = Array.from(batteryMap.entries()).map(([_time, _value]) => ({
-      _time,
-      _value,
-      time: _time,
-      value: _value
-    }));
-    const energy = Array.from(energyMap.entries()).map(([_time, _value]) => ({
-      _time,
-      _value,
-      time: _time,
-      value: _value
-    }));
-    const alertFrequency = Array.from(alertMap.entries()).map(([_time, _value]) => ({
-      _time,
-      _value,
-      time: _time,
-      value: _value
-    }));
+
+    const peakG = toSeries(peakGMap);
+    const battery = toSeries(batteryMap);
+    const energy = toSeries(energyMap);
+    const csq = toSeries(csqMap);
+    const rssi = toSeries(rssiMap);
+    const snr = toSeries(snrMap);
+    const rollDeg = toSeries(rollMap);
+    const pitchDeg = toSeries(pitchMap);
+    const xG = toSeries(xGMap);
+    const yG = toSeries(yGMap);
+    const zG = toSeries(zGMap);
+    const droppedPackets = toSeries(droppedMap);
+    const alertFrequency = toSeries(alertMap);
     const eventFrequency = Array.from(eventFreqMap.entries()).map(([time, data]) => ({
       time,
       _time: time,
@@ -530,6 +575,15 @@ const getStats = async (req, res, next) => {
       peakG,
       battery,
       energy,
+      csq,
+      rssi,
+      snr,
+      rollDeg,
+      pitchDeg,
+      xG,
+      yG,
+      zG,
+      droppedPackets,
       alertFrequency,
       eventFrequency,
       count: telemetries.length
@@ -581,8 +635,16 @@ const getEvents = async (req, res, next) => {
       });
     }
 
+    const pick = (...vals) => {
+      for (const v of vals) {
+        if (v !== undefined && v !== null) return v;
+      }
+      return null;
+    };
+
     const formattedEvents = events.map(e => {
       const plain = typeof e.toJSON === 'function' ? e.toJSON() : e;
+      const rp = (plain.raw_payload && typeof plain.raw_payload === 'object') ? plain.raw_payload : {};
       return {
         ...plain,
         _id: plain.id,
@@ -592,15 +654,45 @@ const getEvents = async (req, res, next) => {
         ts: plain.timestamp,
         _time: plain.timestamp,
         timestamp: plain.timestamp,
-        event_type: plain.event_type,
-        type: plain.event_type,
-        peak_g: plain.peak_g,
-        duration_ms: plain.duration_ms,
-        peaks: plain.peaks,
-        energy_g2: plain.energy_g2,
-        mean_g: plain.mean_g,
-        battery: plain.battery,
-        csq: plain.csq,
+        event_type: plain.event_type || rp.packet_type,
+        type: plain.packet_type || plain.event_type || rp.packet_type,
+        version: pick(plain.version, rp.version),
+        packet_type_code: pick(plain.packet_type_code, rp.packet_type_code),
+        packet_type: pick(plain.packet_type, rp.packet_type),
+        sequence: pick(plain.sequence, rp.sequence),
+        peak_g: pick(plain.peak_g, rp.peak_g),
+        x_g: pick(plain.x_g, rp.x_g),
+        y_g: pick(plain.y_g, rp.y_g),
+        z_g: pick(plain.z_g, rp.z_g),
+        roll_deg: pick(plain.roll_deg, rp.roll_deg),
+        pitch_deg: pick(plain.pitch_deg, rp.pitch_deg),
+        flags_byte: pick(plain.flags_byte, rp.flags_byte),
+        fifo_full: pick(plain.fifo_full, rp.fifo_full),
+        sensor_error: pick(plain.sensor_error, rp.sensor_error),
+        sensor_clipped: pick(plain.sensor_clipped, rp.sensor_clipped),
+        reference_or_angle_invalid: pick(plain.reference_or_angle_invalid, rp.reference_or_angle_invalid),
+        auto_sleep_enabled: pick(plain.auto_sleep_enabled, rp.auto_sleep_enabled),
+        sensor_asleep: pick(plain.sensor_asleep, rp.sensor_asleep),
+        tilt_unstable: pick(plain.tilt_unstable, rp.tilt_unstable),
+        extended_window: pick(plain.extended_window, rp.extended_window),
+        duration_ms: pick(plain.duration_ms, plain.motion_duration_ms, rp.motion_duration_ms),
+        motion_duration_ms: pick(plain.motion_duration_ms, rp.motion_duration_ms),
+        peaks: pick(plain.peaks, plain.peak_crossings, rp.peak_crossings),
+        peak_crossings: pick(plain.peak_crossings, rp.peak_crossings),
+        sample_count: pick(plain.sample_count, rp.sample_count),
+        event_count: pick(plain.event_count, rp.event_count),
+        valid_captures: pick(plain.valid_captures, rp.valid_captures),
+        invalid_captures: pick(plain.invalid_captures, rp.invalid_captures),
+        dropped_packets: pick(plain.dropped_packets, rp.dropped_packets),
+        f_port: pick(plain.f_port, rp.f_port),
+        rssi: pick(plain.rssi, rp.rssi),
+        snr: pick(plain.snr, rp.snr),
+        raw_base64: pick(plain.raw_base64, rp.raw_base64),
+        raw_hex: pick(plain.raw_hex, rp.raw_hex),
+        energy_g2: plain.energy_g2 ?? null,
+        mean_g: plain.mean_g ?? null,
+        battery: plain.battery ?? null,
+        csq: plain.csq ?? null,
         createdAt: plain.created_at || plain.createdAt
       };
     });
@@ -675,9 +767,41 @@ const exportCsv = async (req, res, next) => {
     res.setHeader('Content-Type', 'text/csv');
     res.setHeader('Content-Disposition', 'attachment; filename="historical_data.csv"');
 
-    let csv = 'ID,Device ID,Event Type,Source,Peak G,Duration MS,Battery,Timestamp\n';
+    let csv = 'ID,Device ID,Event Type,Packet Type,Source,Sequence,Peak G,X G,Y G,Z G,Roll Deg,Pitch Deg,Duration MS,Motion Duration MS,Peaks,Peak Crossings,Sample Count,Event Count,Valid Captures,Invalid Captures,Dropped Packets,Energy G2,Mean G,Battery,CSQ,RSSI,SNR,FPort,Timestamp\n';
     telemetries.forEach(t => {
-      csv += `"${t.id}","${t.device_id}","${t.event_type}","${t.source}",${t.peak_g || 0},${t.duration_ms || 0},${t.battery || 0},"${t.timestamp}"\n`;
+      const rp = (t.raw_payload && typeof t.raw_payload === 'object') ? t.raw_payload : {};
+      const cell = (v) => (v === undefined || v === null ? '' : v);
+      csv += [
+        `"${t.id}"`,
+        `"${t.device_id}"`,
+        `"${t.event_type || ''}"`,
+        `"${cell(t.packet_type ?? rp.packet_type)}"`,
+        `"${t.source || ''}"`,
+        cell(t.sequence ?? rp.sequence),
+        cell(t.peak_g ?? rp.peak_g),
+        cell(t.x_g ?? rp.x_g),
+        cell(t.y_g ?? rp.y_g),
+        cell(t.z_g ?? rp.z_g),
+        cell(t.roll_deg ?? rp.roll_deg),
+        cell(t.pitch_deg ?? rp.pitch_deg),
+        cell(t.duration_ms),
+        cell(t.motion_duration_ms ?? rp.motion_duration_ms),
+        cell(t.peaks),
+        cell(t.peak_crossings ?? rp.peak_crossings),
+        cell(t.sample_count ?? rp.sample_count),
+        cell(t.event_count ?? rp.event_count),
+        cell(t.valid_captures ?? rp.valid_captures),
+        cell(t.invalid_captures ?? rp.invalid_captures),
+        cell(t.dropped_packets ?? rp.dropped_packets),
+        cell(t.energy_g2),
+        cell(t.mean_g),
+        cell(t.battery),
+        cell(t.csq),
+        cell(t.rssi ?? rp.rssi),
+        cell(t.snr ?? rp.snr),
+        cell(t.f_port ?? rp.f_port),
+        `"${t.timestamp}"`
+      ].join(',') + '\n';
     });
 
     return res.send(csv);

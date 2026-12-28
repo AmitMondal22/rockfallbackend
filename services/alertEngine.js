@@ -42,17 +42,34 @@ const evaluateConditions = (conditions, telemetry, conditionLogic = 'ALL') => {
     const targetVal = parseFloat(cond.value);
     if (isNaN(targetVal)) return true;
 
+    const rp = (telemetry.raw_payload && typeof telemetry.raw_payload === 'object') ? telemetry.raw_payload : {};
     let actualVal = null;
-    if (field === 'peak_g') actualVal = parseFloat(telemetry.peak_g ?? telemetry.peakG);
-    else if (field === 'duration_ms') actualVal = parseFloat(telemetry.duration_ms ?? telemetry.durationMs);
-    else if (field === 'peaks') actualVal = parseFloat(telemetry.peaks);
-    else if (field === 'energy_g2') actualVal = parseFloat(telemetry.energy_g2 ?? telemetry.energyG2);
-    else if (field === 'battery') actualVal = parseFloat(telemetry.battery ?? telemetry.voltage);
+    if (field === 'peak_g') actualVal = parseFloat(telemetry.peak_g ?? telemetry.peakG ?? rp.peak_g);
+    else if (field === 'duration_ms') actualVal = parseFloat(telemetry.duration_ms ?? telemetry.durationMs ?? telemetry.motion_duration_ms ?? rp.motion_duration_ms);
+    else if (field === 'motion_duration_ms') actualVal = parseFloat(telemetry.motion_duration_ms ?? rp.motion_duration_ms ?? telemetry.duration_ms);
+    else if (field === 'peaks') actualVal = parseFloat(telemetry.peaks ?? telemetry.peak_crossings ?? rp.peak_crossings);
+    else if (field === 'peak_crossings') actualVal = parseFloat(telemetry.peak_crossings ?? rp.peak_crossings ?? telemetry.peaks);
+    else if (field === 'energy_g2') actualVal = parseFloat(telemetry.energy_g2 ?? telemetry.energyG2 ?? rp.energy_g2);
+    else if (field === 'battery') actualVal = parseFloat(telemetry.battery ?? telemetry.voltage ?? rp.battery);
     else if (field === 'csq') actualVal = parseFloat(telemetry.csq ?? telemetry.signal);
-    else if (field === 'mean_g') actualVal = parseFloat(telemetry.mean_g ?? telemetry.meanG);
-    else if (field === 'load_kn') actualVal = parseFloat(telemetry.load_kn ?? telemetry.loadKn ?? telemetry.raw_payload?.load_kn);
-    else if (field === 'loadCapacityPct') actualVal = parseFloat(telemetry.loadCapacityPct ?? telemetry.raw_payload?.loadCapacityPct);
-    else actualVal = parseFloat(telemetry[field]);
+    else if (field === 'mean_g') actualVal = parseFloat(telemetry.mean_g ?? telemetry.meanG ?? rp.mean_g);
+    else if (field === 'x_g') actualVal = parseFloat(telemetry.x_g ?? rp.x_g);
+    else if (field === 'y_g') actualVal = parseFloat(telemetry.y_g ?? rp.y_g);
+    else if (field === 'z_g') actualVal = parseFloat(telemetry.z_g ?? rp.z_g);
+    else if (field === 'roll_deg') actualVal = parseFloat(telemetry.roll_deg ?? rp.roll_deg);
+    else if (field === 'pitch_deg') actualVal = parseFloat(telemetry.pitch_deg ?? rp.pitch_deg);
+    else if (field === 'sample_count') actualVal = parseFloat(telemetry.sample_count ?? rp.sample_count);
+    else if (field === 'event_count') actualVal = parseFloat(telemetry.event_count ?? rp.event_count);
+    else if (field === 'valid_captures') actualVal = parseFloat(telemetry.valid_captures ?? rp.valid_captures);
+    else if (field === 'invalid_captures') actualVal = parseFloat(telemetry.invalid_captures ?? rp.invalid_captures);
+    else if (field === 'dropped_packets') actualVal = parseFloat(telemetry.dropped_packets ?? rp.dropped_packets);
+    else if (field === 'rssi') actualVal = parseFloat(telemetry.rssi ?? rp.rssi);
+    else if (field === 'snr') actualVal = parseFloat(telemetry.snr ?? rp.snr);
+    else if (field === 'f_port') actualVal = parseFloat(telemetry.f_port ?? rp.f_port);
+    else if (field === 'sequence') actualVal = parseFloat(telemetry.sequence ?? rp.sequence);
+    else if (field === 'load_kn') actualVal = parseFloat(telemetry.load_kn ?? telemetry.loadKn ?? rp.load_kn);
+    else if (field === 'loadCapacityPct') actualVal = parseFloat(telemetry.loadCapacityPct ?? rp.loadCapacityPct);
+    else actualVal = parseFloat(telemetry[field] ?? rp[field]);
 
     if (actualVal === null || isNaN(actualVal)) return false;
 
@@ -85,11 +102,13 @@ const evaluateTelemetryAlerts = async (telemetry, device) => {
     if (!device) return [];
 
     const generatedAlerts = [];
-    const eventTypeStr = String(telemetry.event_type || '').toUpperCase();
+    const eventTypeStr = String(telemetry.packet_type || telemetry.event_type || '').toUpperCase();
+    const isStatusPacket = eventTypeStr === 'PERIODIC_12H' || eventTypeStr === 'BOOT_STATUS' || eventTypeStr === 'HEARTBEAT';
+    const peakGVal = telemetry.peak_g !== null && telemetry.peak_g !== undefined ? Number(telemetry.peak_g) : null;
 
-    // Check device threshold bounds
-    const isRockfall = telemetry.peak_g >= (device.rock_peak_g || 1.50) || eventTypeStr.includes('ROCK');
-    const isHumanActivity = telemetry.peak_g >= (device.human_peak_max_g || 1.60) || eventTypeStr.includes('HUMAN');
+    // Check device threshold bounds (skip status/heartbeat packets unless explicitly high peak)
+    const isRockfall = (!isStatusPacket && peakGVal !== null && peakGVal >= (device.rock_peak_g || 1.50)) || eventTypeStr.includes('ROCK');
+    const isHumanActivity = (!isStatusPacket && peakGVal !== null && peakGVal >= (device.human_peak_max_g || 1.60)) || eventTypeStr.includes('HUMAN');
 
     // Retrieve all active safety rules in database
     const activeRules = await AlertRule.findAll({
@@ -114,7 +133,7 @@ const evaluateTelemetryAlerts = async (telemetry, device) => {
     if (isRockfall || isHumanActivity) {
       const severity = isRockfall ? 'CRITICAL' : 'WARNING';
       const alertId = `alt_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`;
-      const message = `Impact event detected on device ${device.name || device.id}. Peak force: ${telemetry.peak_g} G, Duration: ${telemetry.duration_ms} ms.`;
+      const message = `Impact event detected on device ${device.name || device.id}. Peak force: ${peakGVal ?? 'N/A'} G, Duration: ${telemetry.duration_ms ?? telemetry.motion_duration_ms ?? 'N/A'} ms.`;
 
       const alert = await Alert.create({
         id: alertId,
@@ -125,10 +144,19 @@ const evaluateTelemetryAlerts = async (telemetry, device) => {
         message,
         trigger_data: {
           peak_g: telemetry.peak_g,
-          duration_ms: telemetry.duration_ms,
-          energy_g2: telemetry.energy_g2,
-          battery: telemetry.battery,
-          csq: telemetry.csq,
+          duration_ms: telemetry.duration_ms ?? telemetry.motion_duration_ms ?? null,
+          energy_g2: telemetry.energy_g2 ?? null,
+          battery: telemetry.battery ?? null,
+          csq: telemetry.csq ?? null,
+          rssi: telemetry.rssi ?? null,
+          snr: telemetry.snr ?? null,
+          x_g: telemetry.x_g ?? null,
+          y_g: telemetry.y_g ?? null,
+          z_g: telemetry.z_g ?? null,
+          roll_deg: telemetry.roll_deg ?? null,
+          pitch_deg: telemetry.pitch_deg ?? null,
+          dropped_packets: telemetry.dropped_packets ?? null,
+          sequence: telemetry.sequence ?? null,
           source: telemetry.source
         },
         status: 'ACTIVE'

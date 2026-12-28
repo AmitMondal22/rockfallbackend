@@ -5,7 +5,6 @@ const Location = require('./Location');
 const Device = require('./Device');
 const Asset = require('./Asset');
 const Telemetry = require('./Telemetry');
-const DecodedPacket = require('./DecodedPacket');
 const AlertRule = require('./AlertRule');
 const Alert = require('./Alert');
 const NotificationLog = require('./NotificationLog');
@@ -63,9 +62,6 @@ AlertRule.belongsTo(Organization, { foreignKey: 'org_id', as: 'organization' });
 Device.hasMany(Telemetry, { foreignKey: 'device_id', as: 'telemetries' });
 Telemetry.belongsTo(Device, { foreignKey: 'device_id', as: 'device' });
 
-Device.hasMany(DecodedPacket, { foreignKey: 'device_id', as: 'decodedPackets' });
-DecodedPacket.belongsTo(Device, { foreignKey: 'device_id', as: 'device' });
-
 Device.hasMany(Alert, { foreignKey: 'device_id', as: 'alerts' });
 Alert.belongsTo(Device, { foreignKey: 'device_id', as: 'device' });
 
@@ -83,7 +79,6 @@ module.exports = {
   Device,
   Asset,
   Telemetry,
-  DecodedPacket,
   AlertRule,
   Alert,
   NotificationLog

@@ -1,30 +1,135 @@
 const { Device, Telemetry, Organization, Location, Asset, Project } = require('../db/models');
 const { Op } = require('sequelize');
 
+const pickDefined = (...values) => {
+  for (const v of values) {
+    if (v !== undefined && v !== null) return v;
+  }
+  return null;
+};
+
+const toNumOrNull = (v) => {
+  if (v === undefined || v === null || v === '') return null;
+  const n = Number(v);
+  return Number.isNaN(n) ? null : n;
+};
+
+const FLAG_KEYS = [
+  'fifo_full',
+  'sensor_error',
+  'sensor_clipped',
+  'reference_or_angle_invalid',
+  'auto_sleep_enabled',
+  'sensor_asleep',
+  'tilt_unstable',
+  'extended_window'
+];
+
+const extractFlags = (src = {}, rawPayload = {}) => {
+  const nestedFlags = src.flags && typeof src.flags === 'object' ? src.flags : {};
+  const flags = {};
+  let hasAny = false;
+  for (const key of FLAG_KEYS) {
+    const val = pickDefined(src[key], nestedFlags[key], rawPayload[key]);
+    if (typeof val === 'boolean') {
+      flags[key] = val;
+      hasAny = true;
+    }
+  }
+  return hasAny ? flags : null;
+};
+
 const formatDevice = (device, latestTelemetry) => {
   if (!device) return null;
   const plain = typeof device.toJSON === 'function' ? device.toJSON() : device;
   const lt = latestTelemetry || null;
+  const ltRaw = (lt && lt.raw_payload && typeof lt.raw_payload === 'object') ? lt.raw_payload : {};
+  const storedEvent = (plain.last_event && typeof plain.last_event === 'object') ? plain.last_event : {};
 
   const rawLastSeen = plain.last_seen || (lt && lt.timestamp) || null;
-  const rawBattery = (plain.battery !== null && plain.battery !== undefined) ? Number(plain.battery) : (lt && lt.battery !== undefined && lt.battery !== null ? Number(lt.battery) : null);
-  const rawCsq = (plain.csq !== null && plain.csq !== undefined) ? Number(plain.csq) : (lt && lt.csq !== undefined && lt.csq !== null ? Number(lt.csq) : null);
-  const rawLastEvent = plain.last_event || (lt ? { type: lt.event_type, peak_g: lt.peak_g, duration_ms: lt.duration_ms, timestamp: lt.timestamp } : null);
+  const rawBattery = toNumOrNull(pickDefined(plain.battery, lt?.battery));
+  const rawCsq = toNumOrNull(pickDefined(plain.csq, lt?.csq));
+  const rawRssi = toNumOrNull(pickDefined(plain.rssi, lt?.rssi, ltRaw.rssi, storedEvent.rssi));
+  const rawSnr = toNumOrNull(pickDefined(plain.snr, lt?.snr, ltRaw.snr, storedEvent.snr));
+  const rawFPort = toNumOrNull(pickDefined(plain.f_port, lt?.f_port, ltRaw.f_port, storedEvent.f_port));
+  const rawPacketType = pickDefined(plain.last_packet_type, lt?.packet_type, ltRaw.packet_type, storedEvent.packet_type, lt?.event_type, storedEvent.type);
+  const rawSequence = toNumOrNull(pickDefined(plain.last_sequence, lt?.sequence, ltRaw.sequence, storedEvent.sequence));
+  const rawXG = toNumOrNull(pickDefined(plain.x_g, lt?.x_g, ltRaw.x_g, storedEvent.x_g));
+  const rawYG = toNumOrNull(pickDefined(plain.y_g, lt?.y_g, ltRaw.y_g, storedEvent.y_g));
+  const rawZG = toNumOrNull(pickDefined(plain.z_g, lt?.z_g, ltRaw.z_g, storedEvent.z_g));
+  const rawRollDeg = toNumOrNull(pickDefined(plain.roll_deg, lt?.roll_deg, ltRaw.roll_deg, storedEvent.roll_deg));
+  const rawPitchDeg = toNumOrNull(pickDefined(plain.pitch_deg, lt?.pitch_deg, ltRaw.pitch_deg, storedEvent.pitch_deg));
+  const rawDropped = toNumOrNull(pickDefined(plain.dropped_packets, lt?.dropped_packets, ltRaw.dropped_packets, storedEvent.dropped_packets));
+  const flags = extractFlags(lt || {}, ltRaw) || extractFlags(storedEvent, {});
+
+  const hasEventSource = Boolean(lt || (storedEvent && Object.keys(storedEvent).length > 0));
+  const rawLastEvent = hasEventSource ? {
+    ...storedEvent,
+    type: pickDefined(storedEvent.type, storedEvent.packet_type, lt?.packet_type, lt?.event_type),
+    packet_type: pickDefined(storedEvent.packet_type, lt?.packet_type, ltRaw.packet_type),
+    packet_type_code: toNumOrNull(pickDefined(storedEvent.packet_type_code, lt?.packet_type_code, ltRaw.packet_type_code)),
+    version: toNumOrNull(pickDefined(storedEvent.version, lt?.version, ltRaw.version)),
+    sequence: rawSequence,
+    peak_g: toNumOrNull(pickDefined(storedEvent.peak_g, lt?.peak_g, ltRaw.peak_g)),
+    x_g: rawXG,
+    y_g: rawYG,
+    z_g: rawZG,
+    roll_deg: rawRollDeg,
+    pitch_deg: rawPitchDeg,
+    duration_ms: toNumOrNull(pickDefined(storedEvent.duration_ms, lt?.duration_ms, lt?.motion_duration_ms, ltRaw.motion_duration_ms)),
+    motion_duration_ms: toNumOrNull(pickDefined(storedEvent.motion_duration_ms, lt?.motion_duration_ms, ltRaw.motion_duration_ms)),
+    peaks: toNumOrNull(pickDefined(storedEvent.peaks, lt?.peaks, lt?.peak_crossings, ltRaw.peak_crossings)),
+    peak_crossings: toNumOrNull(pickDefined(storedEvent.peak_crossings, lt?.peak_crossings, ltRaw.peak_crossings)),
+    sample_count: toNumOrNull(pickDefined(storedEvent.sample_count, lt?.sample_count, ltRaw.sample_count)),
+    event_count: toNumOrNull(pickDefined(storedEvent.event_count, lt?.event_count, ltRaw.event_count)),
+    valid_captures: toNumOrNull(pickDefined(storedEvent.valid_captures, lt?.valid_captures, ltRaw.valid_captures)),
+    invalid_captures: toNumOrNull(pickDefined(storedEvent.invalid_captures, lt?.invalid_captures, ltRaw.invalid_captures)),
+    dropped_packets: rawDropped,
+    energy_g2: toNumOrNull(pickDefined(storedEvent.energy_g2, lt?.energy_g2)),
+    mean_g: toNumOrNull(pickDefined(storedEvent.mean_g, lt?.mean_g)),
+    f_port: rawFPort,
+    rssi: rawRssi,
+    snr: rawSnr,
+    flags_byte: toNumOrNull(pickDefined(storedEvent.flags_byte, lt?.flags_byte, ltRaw.flags_byte)),
+    raw_hex: pickDefined(storedEvent.raw_hex, lt?.raw_hex, ltRaw.raw_hex),
+    raw_base64: pickDefined(storedEvent.raw_base64, lt?.raw_base64, ltRaw.raw_base64),
+    source: pickDefined(storedEvent.source, lt?.source),
+    ...(flags ? { flags } : {}),
+    timestamp: pickDefined(storedEvent.timestamp, lt?.timestamp)
+  } : null;
 
   return {
     ...plain,
     _id: plain.id,
     id: plain.id,
+    devEui: plain.dev_eui || null,
+    dev_eui: plain.dev_eui || null,
+    communicationType: plain.communication_type || null,
+    communication_type: plain.communication_type || null,
     organizationId: plain.org_id,
     locationId: plain.location_id,
     projectId: plain.project_id,
     assetId: plain.asset_id,
+    assetPositionPct: toNumOrNull(plain.asset_position_pct),
     asset: plain.asset || null,
     project: plain.project || null,
     lat: plain.lat !== null && plain.lat !== undefined ? Number(plain.lat) : null,
     lng: plain.lng !== null && plain.lng !== undefined ? Number(plain.lng) : null,
     battery: rawBattery,
     csq: rawCsq,
+    rssi: rawRssi,
+    snr: rawSnr,
+    f_port: rawFPort,
+    lastPacketType: rawPacketType,
+    last_packet_type: rawPacketType,
+    lastSequence: rawSequence,
+    last_sequence: rawSequence,
+    x_g: rawXG,
+    y_g: rawYG,
+    z_g: rawZG,
+    roll_deg: rawRollDeg,
+    pitch_deg: rawPitchDeg,
+    dropped_packets: rawDropped,
     ratedLoadKn: plain.rated_load_kn !== null && plain.rated_load_kn !== undefined ? Number(plain.rated_load_kn) : null,
     isActive: plain.is_active !== undefined ? plain.is_active : true,
     lastSeen: rawLastSeen,
@@ -32,6 +137,8 @@ const formatDevice = (device, latestTelemetry) => {
     lastEvent: rawLastEvent,
     last_event: rawLastEvent,
     lastRestartAt: plain.last_restart_at || null,
+    lastThresholdUpdate: plain.last_threshold_update || null,
+    last_threshold_update: plain.last_threshold_update || null,
     thresholdConfig: {
       MOTION_G: plain.motion_g,
       PEAK_G: plain.peak_g,
@@ -39,7 +146,9 @@ const formatDevice = (device, latestTelemetry) => {
       ROCK_DUR_MS: plain.rock_dur_ms,
       HUMAN_PEAK_MAX_G: plain.human_peak_max_g,
       HUMAN_DUR_MS: plain.human_dur_ms,
-      HUMAN_PEAKS: plain.human_peaks
+      HUMAN_PEAKS: plain.human_peaks,
+      ...(plain.act_min_mg != null ? { ACT_MIN_MG: plain.act_min_mg } : {}),
+      ...(plain.act_min_time_ms != null ? { ACT_MIN_TIME_MS: plain.act_min_time_ms } : {})
     },
     thresholdVersion: plain.threshold_version || 1
   };
@@ -138,7 +247,8 @@ const createDevice = async (req, res, next) => {
       id, _id, name, dev_eui, org_id, organizationId, location_id, locationId, location,
       asset_id, assetId, project_id, projectId, description,
       lat, lng, battery, csq, ratedLoadKn, rated_load_kn, communication_type,
-      motion_g, peak_g, rock_peak_g, rock_dur_ms, human_peak_max_g, human_dur_ms, human_peaks
+      motion_g, peak_g, rock_peak_g, rock_dur_ms, human_peak_max_g, human_dur_ms, human_peaks,
+      act_min_mg, act_min_time_ms
     } = req.body;
 
     const deviceId = (id || _id || '').trim();
@@ -178,9 +288,9 @@ const createDevice = async (req, res, next) => {
       description: description || '',
       lat: lat !== undefined && lat !== null && lat !== '' ? parseFloat(lat) : null,
       lng: lng !== undefined && lng !== null && lng !== '' ? parseFloat(lng) : null,
-      battery: battery !== undefined && battery !== null ? parseFloat(battery) : 13.0,
-      csq: csq !== undefined && csq !== null ? parseInt(csq) : 28,
-      rated_load_kn: rated_load_kn !== undefined ? rated_load_kn : (ratedLoadKn !== undefined ? ratedLoadKn : null),
+      battery: battery !== undefined && battery !== null && battery !== '' ? parseFloat(battery) : null,
+      csq: csq !== undefined && csq !== null && csq !== '' ? parseInt(csq, 10) : null,
+      rated_load_kn: rated_load_kn !== undefined && rated_load_kn !== '' ? rated_load_kn : (ratedLoadKn !== undefined && ratedLoadKn !== '' ? ratedLoadKn : null),
       communication_type: communication_type || 'HYBRID',
       motion_g: motion_g !== undefined ? motion_g : 0.05,
       peak_g: peak_g !== undefined ? peak_g : 0.20,
@@ -189,6 +299,8 @@ const createDevice = async (req, res, next) => {
       human_peak_max_g: human_peak_max_g !== undefined ? human_peak_max_g : 1.60,
       human_dur_ms: human_dur_ms !== undefined ? human_dur_ms : 500,
       human_peaks: human_peaks !== undefined ? human_peaks : 3,
+      act_min_mg: act_min_mg !== undefined && act_min_mg !== '' ? act_min_mg : null,
+      act_min_time_ms: act_min_time_ms !== undefined && act_min_time_ms !== '' ? act_min_time_ms : null,
       threshold_version: 1,
       status: 'ONLINE'
     });
@@ -219,28 +331,66 @@ const updateDeviceThreshold = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Device not found.' });
     }
 
-    const fields = [
-      'motion_g', 'peak_g', 'rock_peak_g', 'rock_dur_ms',
-      'human_peak_max_g', 'human_dur_ms', 'human_peaks', 'communication_type'
+    const nested = req.body.thresholdConfig && typeof req.body.thresholdConfig === 'object'
+      ? req.body.thresholdConfig
+      : {};
+
+    const fieldMap = [
+      ['motion_g', 'MOTION_G'],
+      ['peak_g', 'PEAK_G'],
+      ['rock_peak_g', 'ROCK_PEAK_G'],
+      ['rock_dur_ms', 'ROCK_DUR_MS'],
+      ['human_peak_max_g', 'HUMAN_PEAK_MAX_G'],
+      ['human_dur_ms', 'HUMAN_DUR_MS'],
+      ['human_peaks', 'HUMAN_PEAKS'],
+      ['act_min_mg', 'ACT_MIN_MG'],
+      ['act_min_time_ms', 'ACT_MIN_TIME_MS']
     ];
 
     let updated = false;
-    fields.forEach((field) => {
-      if (req.body[field] !== undefined) {
-        device[field] = req.body[field];
+    fieldMap.forEach(([snakeKey, upperKey]) => {
+      const value = req.body[snakeKey] !== undefined
+        ? req.body[snakeKey]
+        : (req.body[upperKey] !== undefined
+          ? req.body[upperKey]
+          : (nested[snakeKey] !== undefined ? nested[snakeKey] : nested[upperKey]));
+
+      if (value !== undefined && value !== '') {
+        device[snakeKey] = value === null ? null : Number(value);
         updated = true;
       }
     });
 
+    if (req.body.communication_type !== undefined) {
+      device.communication_type = req.body.communication_type;
+      updated = true;
+    }
+
     if (updated) {
       device.threshold_version = (device.threshold_version || 1) + 1;
+      device.last_threshold_update = new Date();
       await device.save();
     }
+
+    const latestTelemetry = await Telemetry.findOne({
+      where: { device_id: device.id },
+      order: [['timestamp', 'DESC']],
+      raw: true
+    }).catch(() => null);
+
+    const refreshed = await Device.findByPk(device.id, {
+      include: [
+        { model: Organization, as: 'organization' },
+        { model: Location, as: 'locationRef' },
+        { model: Asset, as: 'asset' },
+        { model: Project, as: 'project' }
+      ]
+    });
 
     return res.json({
       success: true,
       message: 'Device thresholds updated successfully',
-      device: formatDevice(device)
+      device: formatDevice(refreshed || device, latestTelemetry)
     });
   } catch (error) {
     next(error);
@@ -264,7 +414,9 @@ const getDeviceThreshold = async (req, res, next) => {
       ROCK_DUR_MS: device.rock_dur_ms,
       HUMAN_PEAK_MAX_G: device.human_peak_max_g,
       HUMAN_DUR_MS: device.human_dur_ms,
-      HUMAN_PEAKS: device.human_peaks
+      HUMAN_PEAKS: device.human_peaks,
+      ...(device.act_min_mg != null ? { ACT_MIN_MG: device.act_min_mg } : {}),
+      ...(device.act_min_time_ms != null ? { ACT_MIN_TIME_MS: device.act_min_time_ms } : {})
     });
   } catch (error) {
     next(error);

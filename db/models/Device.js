@@ -88,9 +88,65 @@ const Device = sequelize.define('Device', {
     type: DataTypes.INTEGER,
     defaultValue: 3
   },
+  act_min_mg: {
+    type: DataTypes.FLOAT,
+    allowNull: true
+  },
+  act_min_time_ms: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
   threshold_version: {
     type: DataTypes.INTEGER,
     defaultValue: 1
+  },
+  last_threshold_update: {
+    type: DataTypes.DATE,
+    allowNull: true
+  },
+  rssi: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
+  snr: {
+    type: DataTypes.FLOAT,
+    allowNull: true
+  },
+  f_port: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
+  last_packet_type: {
+    type: DataTypes.STRING(32),
+    allowNull: true
+  },
+  last_sequence: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
+  x_g: {
+    type: DataTypes.FLOAT,
+    allowNull: true
+  },
+  y_g: {
+    type: DataTypes.FLOAT,
+    allowNull: true
+  },
+  z_g: {
+    type: DataTypes.FLOAT,
+    allowNull: true
+  },
+  roll_deg: {
+    type: DataTypes.FLOAT,
+    allowNull: true
+  },
+  pitch_deg: {
+    type: DataTypes.FLOAT,
+    allowNull: true
+  },
+  dropped_packets: {
+    type: DataTypes.INTEGER,
+    allowNull: true
   },
   communication_type: {
     type: DataTypes.STRING(50),

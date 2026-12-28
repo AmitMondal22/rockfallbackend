@@ -27,25 +27,145 @@ const Telemetry = sequelize.define('Telemetry', {
     type: DataTypes.STRING(50),
     defaultValue: 'ROCKFALL'
   },
+  version: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
+  packet_type_code: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
+  packet_type: {
+    type: DataTypes.STRING(32),
+    allowNull: true
+  },
+  sequence: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
   peak_g: {
     type: DataTypes.FLOAT,
-    defaultValue: 0
+    allowNull: true
+  },
+  x_g: {
+    type: DataTypes.FLOAT,
+    allowNull: true
+  },
+  y_g: {
+    type: DataTypes.FLOAT,
+    allowNull: true
+  },
+  z_g: {
+    type: DataTypes.FLOAT,
+    allowNull: true
+  },
+  roll_deg: {
+    type: DataTypes.FLOAT,
+    allowNull: true
+  },
+  pitch_deg: {
+    type: DataTypes.FLOAT,
+    allowNull: true
+  },
+  flags_byte: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
+  fifo_full: {
+    type: DataTypes.BOOLEAN,
+    allowNull: true
+  },
+  sensor_error: {
+    type: DataTypes.BOOLEAN,
+    allowNull: true
+  },
+  sensor_clipped: {
+    type: DataTypes.BOOLEAN,
+    allowNull: true
+  },
+  reference_or_angle_invalid: {
+    type: DataTypes.BOOLEAN,
+    allowNull: true
+  },
+  auto_sleep_enabled: {
+    type: DataTypes.BOOLEAN,
+    allowNull: true
+  },
+  sensor_asleep: {
+    type: DataTypes.BOOLEAN,
+    allowNull: true
+  },
+  tilt_unstable: {
+    type: DataTypes.BOOLEAN,
+    allowNull: true
+  },
+  extended_window: {
+    type: DataTypes.BOOLEAN,
+    allowNull: true
   },
   duration_ms: {
     type: DataTypes.INTEGER,
-    defaultValue: 0
+    allowNull: true
+  },
+  motion_duration_ms: {
+    type: DataTypes.INTEGER,
+    allowNull: true
   },
   peaks: {
     type: DataTypes.INTEGER,
-    defaultValue: 0
+    allowNull: true
+  },
+  peak_crossings: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
+  sample_count: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
+  event_count: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
+  valid_captures: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
+  invalid_captures: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
+  dropped_packets: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
+  f_port: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
+  rssi: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
+  snr: {
+    type: DataTypes.FLOAT,
+    allowNull: true
   },
   energy_g2: {
     type: DataTypes.FLOAT,
-    defaultValue: 0
+    allowNull: true
   },
   mean_g: {
     type: DataTypes.FLOAT,
-    defaultValue: 0
+    allowNull: true
+  },
+  raw_base64: {
+    type: DataTypes.TEXT,
+    allowNull: true
+  },
+  raw_hex: {
+    type: DataTypes.STRING(64),
+    allowNull: true
   },
   raw_payload: {
     type: DataTypes.JSONB,
