@@ -162,6 +162,10 @@ const buildRawPayload = ({ raw_base64, raw_hex, packet_type_code, flags_byte, f_
  */
 const decodeOnly = (req, res, next) => {
   try {
+    console.log('==================== RAW PACKET (DECODE) ====================');
+    console.log('[Raw Request Body]', JSON.stringify(req.body || {}, null, 2));
+    console.log('=============================================================');
+
     const base64Payload = extractBase64Payload(req.body);
     if (!base64Payload) {
       return res.status(400).json({
@@ -173,8 +177,8 @@ const decodeOnly = (req, res, next) => {
     const { decoded, raw_base64, raw_hex, packet_type_code, flags_byte } =
       decodePayloadWithMeta(base64Payload);
 
-    console.log(`[Packet Decode] raw=${raw_base64} hex=${raw_hex}`);
-    console.log(JSON.stringify(decoded, null, 2));
+    console.log(`[Packet Decode] raw_base64=${raw_base64} raw_hex=${raw_hex}`);
+    console.log('[Packet Decoded]', JSON.stringify(decoded, null, 2));
 
     return res.json({
       success: true,
@@ -199,9 +203,20 @@ const decodeOnly = (req, res, next) => {
 const ingestPacket = async (req, res, next) => {
   try {
     const body = req.body || {};
+    if (!req._rawPacketLogged) {
+      console.log('==================== RAW PACKET (INGEST) ====================');
+      console.log(`[Raw URL] ${req.method} ${req.originalUrl}`);
+      if (req.query && Object.keys(req.query).length > 0) {
+        console.log('[Raw Query]', JSON.stringify(req.query));
+      }
+      console.log('[Raw Packet Body]', JSON.stringify(body, null, 2));
+      console.log('=============================================================');
+    }
+
     const base64Payload = extractBase64Payload(body);
 
     if (!base64Payload) {
+      console.warn('[Raw Packet Missing Base64] Could not find payload/data/frm_payload in body.');
       return res.status(400).json({
         success: false,
         message: 'Missing base64 payload. Provide payload, base64Payload, data, or frm_payload.'
@@ -418,8 +433,14 @@ const ingestPacket = async (req, res, next) => {
 const handleChirpStackWebhook = async (req, res, next) => {
   const event = String(req.query.event || 'up').toLowerCase();
 
+  console.log('==================== CHIRPSTACK RAW WEBHOOK ====================');
+  console.log(`[ChirpStack] ${new Date().toISOString()} | ${req.method} ${req.originalUrl} | event=${event}`);
+  console.log('[ChirpStack Raw Body]', JSON.stringify(req.body || {}, null, 2));
+  console.log('================================================================');
+  req._rawPacketLogged = true;
+
   if (event !== 'up') {
-    console.log(`[ChirpStack Webhook] Ignored event=${event}`, JSON.stringify(req.body || {}));
+    console.log(`[ChirpStack Webhook] Ignored event=${event}`);
     return res.status(200).json({
       success: true,
       ignored: true,
