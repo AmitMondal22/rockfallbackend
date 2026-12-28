@@ -144,9 +144,54 @@ CREATE TABLE IF NOT EXISTS notification_logs (
   updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS decoded_packets (
+  id BIGSERIAL PRIMARY KEY,
+  device_id VARCHAR(64) REFERENCES devices(id) ON DELETE SET NULL,
+  raw_base64 TEXT NOT NULL,
+  raw_hex VARCHAR(64),
+  version INT NOT NULL,
+  packet_type_code INT NOT NULL CHECK (packet_type_code BETWEEN 1 AND 5),
+  packet_type VARCHAR(32) NOT NULL CHECK (packet_type IN ('IMPACT', 'MOTION', 'OTHER_EVENT', 'PERIODIC_12H', 'BOOT_STATUS')),
+  sequence INT NOT NULL,
+  peak_g FLOAT NOT NULL,
+  x_g FLOAT,
+  y_g FLOAT,
+  z_g FLOAT,
+  roll_deg FLOAT,
+  pitch_deg FLOAT,
+  flags_byte INT NOT NULL,
+  fifo_full BOOLEAN NOT NULL DEFAULT FALSE,
+  sensor_error BOOLEAN NOT NULL DEFAULT FALSE,
+  sensor_clipped BOOLEAN NOT NULL DEFAULT FALSE,
+  reference_or_angle_invalid BOOLEAN NOT NULL DEFAULT FALSE,
+  auto_sleep_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  sensor_asleep BOOLEAN NOT NULL DEFAULT FALSE,
+  tilt_unstable BOOLEAN NOT NULL DEFAULT FALSE,
+  extended_window BOOLEAN NOT NULL DEFAULT FALSE,
+  motion_duration_ms INT,
+  peak_crossings INT,
+  sample_count INT,
+  event_count INT,
+  valid_captures INT,
+  invalid_captures INT,
+  dropped_packets INT NOT NULL DEFAULT 0,
+  f_port INT,
+  rssi INT,
+  snr FLOAT,
+  source VARCHAR(50) NOT NULL DEFAULT 'API' CHECK (source IN ('API', 'LORAWAN', 'HTTP', 'MQTT')),
+  raw_metadata JSONB,
+  received_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
 -- Indexes for optimal querying
 CREATE INDEX IF NOT EXISTS idx_telemetry_device_id ON telemetry(device_id);
 CREATE INDEX IF NOT EXISTS idx_telemetry_timestamp ON telemetry(timestamp);
+CREATE INDEX IF NOT EXISTS idx_decoded_packets_device_id ON decoded_packets(device_id);
+CREATE INDEX IF NOT EXISTS idx_decoded_packets_packet_type ON decoded_packets(packet_type);
+CREATE INDEX IF NOT EXISTS idx_decoded_packets_received_at ON decoded_packets(received_at);
+CREATE INDEX IF NOT EXISTS idx_decoded_packets_sequence ON decoded_packets(sequence);
 CREATE INDEX IF NOT EXISTS idx_alerts_device_id ON alerts(device_id);
 CREATE INDEX IF NOT EXISTS idx_alerts_status ON alerts(status);
 CREATE INDEX IF NOT EXISTS idx_devices_location_id ON devices(location_id);

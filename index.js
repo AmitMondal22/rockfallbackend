@@ -104,6 +104,9 @@ const startServer = async () => {
       console.log(`📡 WebSocket server listening on ws://localhost:${PORT}/ws`);
       console.log(`📡 Hardware GET telemetry: http://localhost:${PORT}/api/new/4G2`);
       console.log(`📡 LoRaWAN Webhook: http://localhost:${PORT}/api/lorawan/webhook`);
+      console.log(`📡 Packet Decode API: http://localhost:${PORT}/api/packets/decode`);
+      console.log(`📡 Packet Ingest API: http://localhost:${PORT}/api/packets/ingest`);
+      console.log(`📡 ChirpStack Packet Webhook: http://localhost:${PORT}/api/packets/chirpstack/webhook`);
       console.log(`======================================================`);
     });
   } catch (error) {
