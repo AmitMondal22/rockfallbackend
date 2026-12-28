@@ -127,7 +127,9 @@ function extractBase64Payload(body = {}) {
     body.data,
     body.frm_payload,
     body.uplink_message?.frm_payload,
-    body.payload?.data
+    body.payload?.data,
+    body.object?.data,
+    body.object?.payload
   ];
 
   for (const candidate of candidates) {
@@ -140,22 +142,40 @@ function extractBase64Payload(body = {}) {
 }
 
 /**
- * Extract device ID / DevEUI metadata from request body.
+ * Extract device ID / DevEUI metadata from request body and optional query params.
  */
-function extractDeviceIdentifier(body = {}) {
+function extractDeviceIdentifier(body = {}, query = {}) {
   const deviceId =
+    query.device_id ||
+    query.deviceId ||
+    query.uid ||
     body.device_id ||
     body.deviceId ||
     body.uid ||
+    body.deviceInfo?.deviceId ||
+    body.device_info?.device_id ||
     body.end_device_ids?.device_id ||
+    body.object?.device_id ||
+    body.object?.deviceId ||
     null;
 
   const devEui =
+    query.dev_eui ||
+    query.devEUI ||
+    query.devEui ||
     body.dev_eui ||
     body.devEUI ||
     body.devEui ||
+    body.device_eui ||
     body.deviceInfo?.devEui ||
+    body.deviceInfo?.devEUI ||
+    body.deviceInfo?.dev_eui ||
+    body.device_info?.devEui ||
+    body.device_info?.devEUI ||
+    body.device_info?.dev_eui ||
     body.end_device_ids?.dev_eui ||
+    body.object?.devEui ||
+    body.object?.dev_eui ||
     null;
 
   return {

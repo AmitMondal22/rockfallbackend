@@ -68,6 +68,66 @@ app.use(errorHandler);
 const server = http.createServer(app);
 initWebSocketServer(server);
 
+const ensureSchemaColumns = async () => {
+  const statements = [
+    // devices columns
+    'ALTER TABLE devices ADD COLUMN IF NOT EXISTS act_min_mg FLOAT',
+    'ALTER TABLE devices ADD COLUMN IF NOT EXISTS act_min_time_ms INT',
+    'ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_threshold_update TIMESTAMP WITH TIME ZONE',
+    'ALTER TABLE devices ADD COLUMN IF NOT EXISTS rssi INT',
+    'ALTER TABLE devices ADD COLUMN IF NOT EXISTS snr FLOAT',
+    'ALTER TABLE devices ADD COLUMN IF NOT EXISTS f_port INT',
+    'ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_packet_type VARCHAR(32)',
+    'ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_sequence INT',
+    'ALTER TABLE devices ADD COLUMN IF NOT EXISTS x_g FLOAT',
+    'ALTER TABLE devices ADD COLUMN IF NOT EXISTS y_g FLOAT',
+    'ALTER TABLE devices ADD COLUMN IF NOT EXISTS z_g FLOAT',
+    'ALTER TABLE devices ADD COLUMN IF NOT EXISTS roll_deg FLOAT',
+    'ALTER TABLE devices ADD COLUMN IF NOT EXISTS pitch_deg FLOAT',
+    'ALTER TABLE devices ADD COLUMN IF NOT EXISTS dropped_packets INT',
+    // telemetry columns
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS version INT',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS packet_type_code INT',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS packet_type VARCHAR(32)',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS sequence INT',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS x_g FLOAT',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS y_g FLOAT',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS z_g FLOAT',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS roll_deg FLOAT',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS pitch_deg FLOAT',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS flags_byte INT',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS fifo_full BOOLEAN',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS sensor_error BOOLEAN',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS sensor_clipped BOOLEAN',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS reference_or_angle_invalid BOOLEAN',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS auto_sleep_enabled BOOLEAN',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS sensor_asleep BOOLEAN',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS tilt_unstable BOOLEAN',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS extended_window BOOLEAN',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS motion_duration_ms INT',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS peak_crossings INT',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS sample_count INT',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS event_count INT',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS valid_captures INT',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS invalid_captures INT',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS dropped_packets INT',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS f_port INT',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS rssi INT',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS snr FLOAT',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS raw_base64 TEXT',
+    'ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS raw_hex VARCHAR(64)'
+  ];
+
+  for (const sql of statements) {
+    try {
+      await sequelize.query(sql);
+    } catch (err) {
+      console.warn(`[Schema Migration Warning] ${sql}:`, err.message);
+    }
+  }
+  console.log('[Schema] Verified devices & telemetry v2 columns.');
+};
+
 // Start Server Function
 const startServer = async () => {
   try {
@@ -80,6 +140,7 @@ const startServer = async () => {
       await sequelize.sync();
       console.log('[Sequelize] Basic model synchronization completed.');
     }
+    await ensureSchemaColumns();
 
     // Create initial super admin only if specified and not already present
     const adminEmail = process.env.INITIAL_ADMIN_EMAIL;

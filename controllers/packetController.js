@@ -55,32 +55,93 @@ const parseCsq = (body = {}) => {
   return Number.isNaN(num) ? null : num;
 };
 
-const findOrCreateDevice = async ({ deviceId, devEui, deviceName, source }) => {
-  if (!deviceId && !devEui) return null;
+const findOrCreateDevice = async ({ deviceId, devEui, deviceName, source, orgId, projectId, locationId }) => {
+  if (!deviceId && !devEui && !deviceName) return null;
+
+  const cleanDevEui = devEui ? String(devEui).trim() : null;
+  const cleanDeviceId = deviceId ? String(deviceId).trim() : null;
+  const cleanDeviceName = deviceName ? String(deviceName).trim() : null;
 
   let device = null;
-  if (devEui) {
-    device = await Device.findOne({ where: { dev_eui: devEui } });
-  }
-  if (!device && deviceId) {
-    device = await Device.findByPk(deviceId);
-  }
-  if (!device && devEui) {
-    device = await Device.findByPk(devEui);
+
+  // 1. Match dev_eui (exact then case-insensitive)
+  if (cleanDevEui) {
+    device = await Device.findOne({ where: { dev_eui: cleanDevEui } });
+    if (!device) {
+      device = await Device.findOne({
+        where: sequelize.where(
+          sequelize.fn('LOWER', sequelize.col('dev_eui')),
+          cleanDevEui.toLowerCase()
+        )
+      });
+    }
   }
 
-  if (!device) {
-    const newId = deviceId || devEui;
-    const commType = ['HTTP', 'LORAWAN', 'MQTT', 'HYBRID'].includes(source) ? source : 'LORAWAN';
-    device = await Device.create({
-      id: newId,
-      name: deviceName ? String(deviceName).trim() : `LoRaWAN Device ${newId}`,
-      dev_eui: devEui || null,
-      communication_type: commType,
-      status: 'ONLINE'
-    });
+  // 2. Match primary key id (exact then case-insensitive)
+  if (!device && cleanDeviceId) {
+    device = await Device.findByPk(cleanDeviceId);
+    if (!device) {
+      device = await Device.findOne({
+        where: sequelize.where(
+          sequelize.fn('LOWER', sequelize.col('id')),
+          cleanDeviceId.toLowerCase()
+        )
+      });
+    }
   }
 
+  // 3. Match primary key id against devEui
+  if (!device && cleanDevEui) {
+    device = await Device.findByPk(cleanDevEui);
+    if (!device) {
+      device = await Device.findOne({
+        where: sequelize.where(
+          sequelize.fn('LOWER', sequelize.col('id')),
+          cleanDevEui.toLowerCase()
+        )
+      });
+    }
+  }
+
+  // 4. Fallback: match by deviceName (only if user registered device with same id/name without dev_eui)
+  if (!device && cleanDeviceName) {
+    device = await Device.findByPk(cleanDeviceName);
+    if (!device) {
+      device = await Device.findOne({
+        where: sequelize.where(
+          sequelize.fn('LOWER', sequelize.col('name')),
+          cleanDeviceName.toLowerCase()
+        )
+      });
+    }
+  }
+
+  if (device) {
+    // Link dev_eui to existing device if it doesn't have one yet
+    if (cleanDevEui && !device.dev_eui) {
+      device.dev_eui = cleanDevEui;
+      await device.save().catch((err) => {
+        console.warn(`[Packet Device Link Warning] Could not set dev_eui=${cleanDevEui} on ${device.id}:`, err.message);
+      });
+    }
+    return device;
+  }
+
+  // Create new device (attach org/project/location if provided via query/body)
+  const newId = String(cleanDeviceId || cleanDevEui || cleanDeviceName).slice(0, 64);
+  const commType = ['HTTP', 'LORAWAN', 'MQTT', 'HYBRID'].includes(source) ? source : 'LORAWAN';
+  device = await Device.create({
+    id: newId,
+    name: cleanDeviceName || `LoRaWAN Device ${newId}`,
+    dev_eui: cleanDevEui ? cleanDevEui.slice(0, 64) : null,
+    org_id: orgId || null,
+    project_id: projectId || null,
+    location_id: locationId || null,
+    communication_type: commType,
+    status: 'ONLINE'
+  });
+
+  console.log(`[Packet Device Created] id=${device.id} dev_eui=${device.dev_eui || 'N/A'} org_id=${device.org_id || 'NULL'}`);
   return device;
 };
 
@@ -150,8 +211,11 @@ const ingestPacket = async (req, res, next) => {
     const { decoded, raw_base64, raw_hex, packet_type_code, flags_byte } =
       decodePayloadWithMeta(base64Payload);
 
-    const { deviceId, devEui } = extractDeviceIdentifier(body);
-    const deviceName = body.deviceInfo?.deviceName || body.deviceName || null;
+    const { deviceId, devEui } = extractDeviceIdentifier(body, req.query || {});
+    const deviceName = body.deviceInfo?.deviceName || body.device_info?.deviceName || body.deviceName || null;
+    const orgId = req.query?.org_id || req.query?.orgId || body.org_id || body.organizationId || null;
+    const projectId = req.query?.project_id || req.query?.projectId || body.project_id || body.projectId || null;
+    const locationId = req.query?.location_id || req.query?.locationId || body.location_id || body.locationId || null;
     const { f_port, rssi, snr } = extractRadioMeta(body);
     const source = resolveTelemetrySource(body);
     const receivedAt = parseReceivedAt(body);
@@ -160,20 +224,29 @@ const ingestPacket = async (req, res, next) => {
 
     console.log('------------------------------------------------------');
     console.log(
-      `[Packet Received] ${receivedAt.toISOString()} | source=${source} | device=${deviceId || devEui || 'N/A'} | fPort=${f_port ?? 'N/A'} | rssi=${rssi ?? 'N/A'} | snr=${snr ?? 'N/A'}`
+      `[Packet Received] ${receivedAt.toISOString()} | source=${source} | deviceId=${deviceId || 'N/A'} | devEui=${devEui || 'N/A'} | name=${deviceName || 'N/A'} | fPort=${f_port ?? 'N/A'} | rssi=${rssi ?? 'N/A'} | snr=${snr ?? 'N/A'}`
     );
     console.log(`[Packet Raw] base64=${raw_base64} | hex=${raw_hex}`);
     console.log('[Packet Decoded]', JSON.stringify(decoded, null, 2));
     console.log('------------------------------------------------------');
 
-    if (!deviceId && !devEui) {
+    if (!deviceId && !devEui && !deviceName) {
+      console.warn('[Packet Not Stored] Missing device_id, devEui, and deviceName. Keys:', Object.keys(body));
       return res.status(400).json({
         success: false,
         message: 'Missing device_id or devEUI. Provide a device identifier to store in devices/telemetry, or use POST /api/packets/decode to decode only.'
       });
     }
 
-    const device = await findOrCreateDevice({ deviceId, devEui, deviceName, source });
+    const device = await findOrCreateDevice({
+      deviceId,
+      devEui,
+      deviceName,
+      source,
+      orgId,
+      projectId,
+      locationId
+    });
 
     const effectiveBattery = battery !== null ? battery : null;
     const effectiveCsq = csq !== null ? csq : null;
@@ -295,13 +368,23 @@ const ingestPacket = async (req, res, next) => {
     };
     await device.save();
 
+    const telemetryJson = typeof telemetry.toJSON === 'function' ? telemetry.toJSON() : telemetry;
+
+    console.log(
+      `[Packet Stored] telemetry_id=${telemetry.id} | device_id=${device.id} | type=${decoded.packet_type} | seq=${decoded.sequence} | peak_g=${decoded.peak_g ?? 'N/A'}`
+    );
+
     // Real-time WebSocket broadcast matching existing telemetry/LoRaWAN format
     broadcast({
       type: 'device_update',
       event: 'TELEMETRY_RECEIVED',
       source,
       deviceId: device.id,
-      data: telemetry,
+      data: {
+        ...telemetryJson,
+        ts: receivedAt.toISOString(),
+        flags: device.last_event.flags
+      },
       timestamp: new Date().toISOString()
     });
 
@@ -319,8 +402,10 @@ const ingestPacket = async (req, res, next) => {
     });
   } catch (error) {
     if (error instanceof PayloadDecodeError) {
+      console.warn('[Packet Decode Error]', error.message);
       return res.status(error.statusCode).json({ success: false, message: error.message });
     }
+    console.error('[Packet Ingest Error]', error.message, error.parent?.message || '');
     return next(error);
   }
 };

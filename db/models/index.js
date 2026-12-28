@@ -1,3 +1,4 @@
+const { sequelize } = require('../../config/database');
 const Organization = require('./Organization');
 const Project = require('./Project');
 const User = require('./User');
@@ -72,6 +73,7 @@ Alert.hasMany(NotificationLog, { foreignKey: 'alert_id', as: 'notifications' });
 NotificationLog.belongsTo(Alert, { foreignKey: 'alert_id', as: 'alert' });
 
 module.exports = {
+  sequelize,
   Organization,
   Project,
   User,
