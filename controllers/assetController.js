@@ -177,7 +177,12 @@ const updateAsset = async (req, res, next) => {
         description
       };
     }
-    if (metadata !== undefined) asset.metadata = metadata;
+    if (metadata !== undefined) {
+      asset.metadata = {
+        ...(asset.metadata || {}),
+        ...metadata
+      };
+    }
 
     await asset.save();
 
@@ -375,6 +380,368 @@ const getAssetAnalysis = async (req, res, next) => {
   }
 };
 
+const computeAssetSpanM = (asset) => {
+  const coords = Array.isArray(asset?.coordinates) ? asset.coordinates : [];
+  if (coords.length >= 2) {
+    let total = 0;
+    for (let i = 1; i < coords.length; i++) {
+      total += segmentDistance(coords[i - 1], coords[i]);
+    }
+    if (total >= 2) return Math.round(total * 10) / 10;
+  }
+  const specLen = Number(asset?.specifications?.lengthM ?? asset?.specifications?.length_m ?? asset?.specifications?.spanM);
+  return Number.isFinite(specLen) && specLen > 0 ? specLen : 40;
+};
+
+const rmcLayoutForHeight = (h) => {
+  if (h >= 5.75) return { dmM: 6.0, dvM: 2.0, dlM: 6.0 };
+  if (h >= 5.25) return { dmM: 5.5, dvM: 2.0, dlM: 5.5 };
+  return { dmM: 5.0, dvM: 1.5, dlM: 5.0 };
+};
+
+const defaultScene3D = (asset) => {
+  const specs = asset?.specifications || {};
+  const lengthM = computeAssetSpanM(asset);
+  const rawHeight = Number(specs.heightM ?? specs.height_m ?? 5.0);
+  const heightM = Number.isFinite(rawHeight) && rawHeight > 0 ? rawHeight : 5.0;
+  const spanM = Number(specs.spanM) > 0 ? Number(specs.spanM) : 10;
+  const rawPillars = Number(specs.pillarCount ?? specs.postCount ?? Math.max(2, Math.round(lengthM / spanM) + 1));
+  const pillarCount = Number.isFinite(rawPillars) && rawPillars >= 2 ? Math.round(rawPillars) : 4;
+  const layout = rmcLayoutForHeight(heightM);
+  const assetType = String(asset?.asset_type || 'FENCE_BARRIER').toUpperCase();
+  const modelType = assetType.includes('SHED') ? 'ROCK_SHED'
+    : assetType.includes('EMBANK') ? 'EMBANKMENT'
+    : assetType.includes('DRAPERY') ? 'DRAPERY_NET'
+    : assetType.includes('ATTEN') ? 'ATTENUATOR'
+    : assetType.includes('RMC') || assetType.includes('BARRIER') ? 'RMC_300A'
+    : 'FENCING';
+
+  return {
+    modelType,
+    modelName: specs.modelName || 'RMC 300/A',
+    lengthM: Number(specs.lengthM) > 0 ? Number(specs.lengthM) : lengthM,
+    heightM,
+    spanM,
+    pillarCount,
+    dmM: Number(specs.dmM) > 0 ? Number(specs.dmM) : layout.dmM,
+    dvM: Number(specs.dvM) > 0 ? Number(specs.dvM) : layout.dvM,
+    dlM: Number(specs.dlM) > 0 ? Number(specs.dlM) : layout.dlM,
+    maxDropM: Number.isFinite(Number(specs.maxDropM)) ? Number(specs.maxDropM) : 0.5,
+    slopeAngleDeg: Number(specs.slopeAngleDeg ?? 0) || 0,
+    wireRows: Number(specs.wireRows ?? 4) || 4,
+    meshStyle: specs.meshStyle || 'RING',
+    foundationStyle: specs.foundationStyle || 'SOLID_ROCK',
+    postProfile: specs.postProfile || 'HEA160 (S275JR)',
+    basePlateSpec: specs.basePlateSpec || '400×550×15 mm (S235JR)',
+    cableDiameterMm: Number(specs.cableDiameterMm ?? 20) || 20,
+    dissipatorCableMm: Number(specs.dissipatorCableMm ?? 22) || 22,
+    dissipatorModel: specs.dissipatorModel || 'A.A./700/04/X',
+    mainNetType: specs.mainNetType || 'ASM 3-4-350/300 (Ø350mm)',
+    secondaryNetType: specs.secondaryNetType || 'Hex 8×10 Ø2.20mm',
+    showSecondaryNet: specs.showSecondaryNet !== false,
+    showEnergyDissipators: specs.showEnergyDissipators !== false,
+    showDownslopeAnchor: Boolean(specs.showDownslopeAnchor),
+    offsetAngleDeg: Number(specs.offsetAngleDeg ?? 0) || 0,
+    shackleSpec: specs.shackleSpec || 'M20 U-Shackle',
+    clampSpec: specs.clampSpec || 'U-Bolt EN 13411-5',
+    postDrops: Array.isArray(specs.postDrops) ? specs.postDrops : [],
+    terrainDepthM: 22,
+    deviceMounts: {},
+    gateways: []
+  };
+};
+
+// GET /api/assets/:id/scene3d
+const getAssetScene3D = async (req, res, next) => {
+  try {
+    const asset = await Asset.findByPk(req.params.id, {
+      include: [
+        { model: Device, as: 'devices' },
+        { model: Location, as: 'location' },
+        { model: Project, as: 'project' },
+        { model: Organization, as: 'organization' }
+      ]
+    });
+
+    if (!asset) {
+      return res.status(404).json({ success: false, message: 'Asset not found.' });
+    }
+
+    const rawDevices = asset.devices || [];
+    const deviceIds = rawDevices.map(d => d.id);
+    const latestTelemetryMap = new Map();
+
+    if (deviceIds.length > 0) {
+      const telemetries = await Telemetry.findAll({
+        where: { device_id: { [Op.in]: deviceIds } },
+        order: [['timestamp', 'DESC']],
+        limit: 1000,
+        raw: true
+      }).catch(() => []);
+
+      for (const t of telemetries) {
+        if (!latestTelemetryMap.has(t.device_id)) {
+          latestTelemetryMap.set(t.device_id, t);
+        }
+      }
+    }
+
+    const baseScene = defaultScene3D(asset);
+    const savedScene = (asset.metadata && typeof asset.metadata === 'object' && asset.metadata.scene3d)
+      ? asset.metadata.scene3d
+      : {};
+    const scene3d = {
+      ...baseScene,
+      ...savedScene,
+      deviceMounts: savedScene.deviceMounts && typeof savedScene.deviceMounts === 'object' ? savedScene.deviceMounts : {},
+      gateways: Array.isArray(savedScene.gateways) ? savedScene.gateways : []
+    };
+
+    const pillarCount = Math.max(2, Math.round(Number(scene3d.pillarCount) || 6));
+
+    // Merge manual gateways + auto-detected gateways from devices' real gateway_id
+    const gatewayMap = new Map();
+    scene3d.gateways.forEach((gw, idx) => {
+      if (!gw) return;
+      const gwKey = String(gw.gateway_id || gw.id || `gw_${idx + 1}`);
+      gatewayMap.set(gwKey.toLowerCase(), {
+        id: gw.id || gwKey,
+        gateway_id: gw.gateway_id || gw.id || gwKey,
+        name: gw.name || `LoRaWAN Gateway ${idx + 1}`,
+        x: Number.isFinite(Number(gw.x)) ? Number(gw.x) : 0,
+        y: Number.isFinite(Number(gw.y)) ? Number(gw.y) : 6.5,
+        z: Number.isFinite(Number(gw.z)) ? Number(gw.z) : -9,
+        lat: gw.lat !== undefined && gw.lat !== null ? Number(gw.lat) : null,
+        lng: gw.lng !== undefined && gw.lng !== null ? Number(gw.lng) : null,
+        rangeM: Number(gw.rangeM) > 0 ? Number(gw.rangeM) : 120,
+        connectedDeviceIds: Array.isArray(gw.connectedDeviceIds) ? gw.connectedDeviceIds : [],
+        autoDetected: Boolean(gw.autoDetected)
+      });
+    });
+
+    // Also load real GATEWAY-type devices registered in the Devices table
+    const gwWhere = { device_type: 'GATEWAY' };
+    if (asset.org_id) gwWhere.org_id = asset.org_id;
+    const dbGateways = await Device.findAll({ where: gwWhere, raw: true }).catch(() => []);
+    dbGateways.forEach((dgw, idx) => {
+      const gwKey = String(dgw.gateway_id || dgw.dev_eui || dgw.id);
+      if (!gatewayMap.has(gwKey.toLowerCase())) {
+        gatewayMap.set(gwKey.toLowerCase(), {
+          id: dgw.id,
+          gateway_id: gwKey,
+          name: dgw.name || `Gateway ${gwKey.slice(-6).toUpperCase()}`,
+          x: (idx - Math.floor(dbGateways.length / 2)) * 12,
+          y: Math.max(7.5, Number(scene3d.heightM || 5) + 3),
+          z: -12 - idx * 3,
+          lat: dgw.lat !== null ? Number(dgw.lat) : null,
+          lng: dgw.lng !== null ? Number(dgw.lng) : null,
+          rangeM: Number(dgw.gateway_range_m) > 0 ? Number(dgw.gateway_range_m) : 150,
+          region: dgw.gateway_region || null,
+          backhaul: dgw.gateway_backhaul || null,
+          antennaGainDbi: dgw.gateway_antenna_gain_dbi ?? null,
+          status: dgw.status || 'ONLINE',
+          connectedDeviceIds: [],
+          fromDeviceRegistry: true,
+          autoDetected: false
+        });
+      }
+    });
+
+    // Enrich attached devices with latest telemetry, pillar mount, and gateway link
+    const devices = rawDevices.filter(d => (d.device_type || 'SENSOR') !== 'GATEWAY').map((dev, idx) => {
+      const plain = dev.toJSON ? dev.toJSON() : dev;
+      const lt = latestTelemetryMap.get(plain.id) || null;
+      const ltRaw = (lt && lt.raw_payload && typeof lt.raw_payload === 'object') ? lt.raw_payload : {};
+      const storedMount = scene3d.deviceMounts[plain.id] || {};
+      const pct = plain.asset_position_pct !== null && plain.asset_position_pct !== undefined
+        ? Number(plain.asset_position_pct)
+        : (rawDevices.length > 1 ? Math.round((idx / (rawDevices.length - 1)) * 100) : 50);
+      const inferredPillar = Math.max(0, Math.min(pillarCount - 1, Math.round((pct / 100) * (pillarCount - 1))));
+      const pillarIndex = storedMount.pillarIndex !== undefined && storedMount.pillarIndex !== null
+        ? Math.max(0, Math.min(pillarCount - 1, Number(storedMount.pillarIndex)))
+        : inferredPillar;
+      const heightM = storedMount.heightM !== undefined && storedMount.heightM !== null
+        ? Number(storedMount.heightM)
+        : Number(scene3d.heightM || 4.5) * 0.65;
+      const sideOffsetM = storedMount.sideOffsetM !== undefined && storedMount.sideOffsetM !== null
+        ? Number(storedMount.sideOffsetM)
+        : 0.28;
+
+      const realGatewayId = plain.parent_gateway_id || plain.gateway_id || lt?.gateway_id || ltRaw.gateway_id || storedMount.gatewayId || null;
+
+      // Auto-register real gateway if not yet present in scene3d.gateways
+      let linkedGatewayKey = null;
+      if (realGatewayId) {
+        const key = String(realGatewayId).toLowerCase();
+        if (!gatewayMap.has(key)) {
+          const autoIdx = gatewayMap.size;
+          gatewayMap.set(key, {
+            id: realGatewayId,
+            gateway_id: realGatewayId,
+            name: `Gateway ${String(realGatewayId).slice(-6).toUpperCase()}`,
+            x: (autoIdx - 0) * 14,
+            y: Math.max(7, Number(scene3d.heightM || 4.5) + 3),
+            z: -10 - (autoIdx * 4),
+            lat: null,
+            lng: null,
+            rangeM: 150,
+            connectedDeviceIds: [],
+            autoDetected: true
+          });
+        }
+        const gwEntry = gatewayMap.get(key);
+        if (!gwEntry.connectedDeviceIds.includes(plain.id)) {
+          gwEntry.connectedDeviceIds.push(plain.id);
+        }
+        linkedGatewayKey = gwEntry.gateway_id;
+      } else {
+        // Check if manually listed in any gateway's connectedDeviceIds
+        for (const gwEntry of gatewayMap.values()) {
+          if (gwEntry.connectedDeviceIds.includes(plain.id)) {
+            linkedGatewayKey = gwEntry.gateway_id;
+            break;
+          }
+        }
+      }
+
+      return {
+        ...plain,
+        _id: plain.id,
+        battery: plain.battery ?? lt?.battery ?? ltRaw.battery_v ?? null,
+        battery_mv: plain.battery_mv ?? lt?.battery_mv ?? ltRaw.battery_mv ?? null,
+        csq: plain.csq ?? lt?.csq ?? null,
+        rssi: plain.rssi ?? lt?.rssi ?? ltRaw.rssi ?? null,
+        snr: plain.snr ?? lt?.snr ?? ltRaw.snr ?? null,
+        f_port: plain.f_port ?? lt?.f_port ?? ltRaw.f_port ?? null,
+        f_cnt: plain.f_cnt ?? lt?.f_cnt ?? ltRaw.f_cnt ?? null,
+        frequency: plain.frequency ?? lt?.frequency ?? ltRaw.frequency ?? null,
+        spreading_factor: plain.spreading_factor ?? lt?.spreading_factor ?? ltRaw.spreading_factor ?? null,
+        bandwidth: plain.bandwidth ?? lt?.bandwidth ?? ltRaw.bandwidth ?? null,
+        dr: plain.dr ?? lt?.dr ?? ltRaw.dr ?? null,
+        gateway_id: realGatewayId,
+        dev_addr: plain.dev_addr ?? lt?.dev_addr ?? ltRaw.dev_addr ?? null,
+        x_g: plain.x_g ?? lt?.x_g ?? ltRaw.x_g ?? null,
+        y_g: plain.y_g ?? lt?.y_g ?? ltRaw.y_g ?? null,
+        z_g: plain.z_g ?? lt?.z_g ?? ltRaw.z_g ?? null,
+        roll_deg: plain.roll_deg ?? lt?.roll_deg ?? ltRaw.roll_deg ?? null,
+        pitch_deg: plain.pitch_deg ?? lt?.pitch_deg ?? ltRaw.pitch_deg ?? null,
+        dropped_packets: plain.dropped_packets ?? lt?.dropped_packets ?? ltRaw.dropped_packets ?? null,
+        lastPacketType: plain.last_packet_type ?? lt?.packet_type ?? lt?.event_type ?? null,
+        lastSequence: plain.last_sequence ?? lt?.sequence ?? null,
+        lastSeen: plain.last_seen ?? lt?.timestamp ?? null,
+        latestTelemetry: lt || null,
+        mount: {
+          pillarIndex,
+          heightM,
+          sideOffsetM,
+          positionPct: pct
+        },
+        connectedGatewayId: linkedGatewayKey,
+        hasGateway: Boolean(linkedGatewayKey)
+      };
+    });
+
+    const gateways = Array.from(gatewayMap.values());
+    const unlinkedDevices = devices.filter(d => !d.hasGateway);
+
+    return res.json({
+      success: true,
+      asset,
+      scene3d: {
+        ...scene3d,
+        gateways
+      },
+      devices,
+      gateways,
+      unlinkedDevices
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PUT /api/assets/:id/scene3d
+const saveAssetScene3D = async (req, res, next) => {
+  try {
+    const asset = await Asset.findByPk(req.params.id);
+    if (!asset) {
+      return res.status(404).json({ success: false, message: 'Asset not found.' });
+    }
+
+    const incoming = req.body || {};
+    const existingMeta = (asset.metadata && typeof asset.metadata === 'object') ? asset.metadata : {};
+    const existingScene = existingMeta.scene3d && typeof existingMeta.scene3d === 'object' ? existingMeta.scene3d : defaultScene3D(asset);
+
+    const nextScene = {
+      ...existingScene,
+      ...incoming,
+      lengthM: incoming.lengthM !== undefined ? (Number(incoming.lengthM) || 30) : existingScene.lengthM,
+      heightM: incoming.heightM !== undefined ? (Number(incoming.heightM) || 5.0) : existingScene.heightM,
+      pillarCount: incoming.pillarCount !== undefined ? Math.max(2, Math.min(40, Math.round(Number(incoming.pillarCount) || 4))) : existingScene.pillarCount,
+      slopeAngleDeg: incoming.slopeAngleDeg !== undefined ? (Number(incoming.slopeAngleDeg) || 0) : existingScene.slopeAngleDeg,
+      wireRows: incoming.wireRows !== undefined ? Math.max(1, Math.min(12, Math.round(Number(incoming.wireRows) || 4))) : existingScene.wireRows,
+      terrainDepthM: incoming.terrainDepthM !== undefined ? (Number(incoming.terrainDepthM) || 22) : existingScene.terrainDepthM,
+      deviceMounts: incoming.deviceMounts !== undefined ? incoming.deviceMounts : (existingScene.deviceMounts || {}),
+      gateways: Array.isArray(incoming.gateways) ? incoming.gateways : (existingScene.gateways || [])
+    };
+    delete nextScene.syncSpecifications;
+
+    asset.metadata = {
+      ...existingMeta,
+      scene3d: nextScene
+    };
+    asset.changed('metadata', true);
+
+    // Optionally sync specs length/height/type if provided
+    if (incoming.syncSpecifications) {
+      asset.specifications = {
+        ...(asset.specifications || {}),
+        lengthM: nextScene.lengthM,
+        heightM: nextScene.heightM,
+        pillarCount: nextScene.pillarCount,
+        slopeAngleDeg: nextScene.slopeAngleDeg,
+        wireRows: nextScene.wireRows
+      };
+      asset.changed('specifications', true);
+    }
+
+    await asset.save();
+
+    // Sync device asset_position_pct & optional gateway_id from deviceMounts
+    const pillarCount = Math.max(2, nextScene.pillarCount || 6);
+    const mounts = nextScene.deviceMounts || {};
+    for (const [deviceId, mount] of Object.entries(mounts)) {
+      if (!mount || typeof mount !== 'object') continue;
+      const dev = await Device.findByPk(deviceId);
+      if (!dev) continue;
+      if (mount.pillarIndex !== undefined && mount.pillarIndex !== null) {
+        const idx = Math.max(0, Math.min(pillarCount - 1, Number(mount.pillarIndex)));
+        const pct = Math.round((idx / (pillarCount - 1)) * 100);
+        dev.asset_position_pct = pct;
+        if (Array.isArray(asset.coordinates) && asset.coordinates.length >= 2) {
+          const pt = pointAlongPath(asset.coordinates, pct);
+          if (pt) {
+            dev.lat = pt.lat;
+            dev.lng = pt.lng;
+          }
+        }
+      }
+      if (mount.gatewayId !== undefined) {
+        dev.gateway_id = mount.gatewayId ? String(mount.gatewayId).trim() : null;
+      }
+      await dev.save().catch(() => null);
+    }
+
+    return res.json({
+      success: true,
+      message: '3D scene configuration saved successfully',
+      scene3d: nextScene
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
   getInventory,
   getAssetById,
@@ -385,5 +752,7 @@ module.exports = {
   attachDevice,
   detachDevice,
   getDeviceAsset,
-  getAssetAnalysis
+  getAssetAnalysis,
+  getAssetScene3D,
+  saveAssetScene3D
 };

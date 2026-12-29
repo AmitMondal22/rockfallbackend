@@ -17,7 +17,15 @@ const createDeviceSchema = Joi.object({
   csq: Joi.number().integer().optional().allow(null),
   ratedLoadKn: Joi.number().optional().allow(null, ''),
   rated_load_kn: Joi.number().optional().allow(null, ''),
-  communication_type: Joi.string().valid('HTTP', 'LORAWAN', 'MQTT', 'HYBRID').default('HYBRID'),
+  communication_type: Joi.string().valid('HTTP', 'LORAWAN', 'MQTT', 'HYBRID', '4G').default('HYBRID'),
+  device_type: Joi.string().valid('SENSOR', 'GATEWAY').default('SENSOR'),
+  parent_gateway_id: Joi.string().optional().allow(null, ''),
+  gateway_id: Joi.string().optional().allow(null, ''),
+  gateway_region: Joi.string().optional().allow(null, ''),
+  gateway_backhaul: Joi.string().optional().allow(null, ''),
+  gateway_antenna_gain_dbi: Joi.number().optional().allow(null, ''),
+  gateway_range_m: Joi.number().optional().allow(null, ''),
+  gateway_info: Joi.object().unknown(true).optional().allow(null),
   motion_g: Joi.number().default(0.05),
   peak_g: Joi.number().default(0.20),
   rock_peak_g: Joi.number().default(1.50),
@@ -53,7 +61,7 @@ const updateDeviceThresholdSchema = Joi.object({
   ACT_MIN_MG: Joi.number().optional().allow(null),
   ACT_MIN_TIME_MS: Joi.number().integer().optional().allow(null),
   thresholdConfig: Joi.object().unknown(true).optional(),
-  communication_type: Joi.string().valid('HTTP', 'LORAWAN', 'MQTT', 'HYBRID').optional()
+  communication_type: Joi.string().valid('HTTP', 'LORAWAN', 'MQTT', 'HYBRID', '4G').optional()
 }).unknown(true);
 
 module.exports = {

@@ -183,7 +183,37 @@ const Device = sequelize.define('Device', {
   communication_type: {
     type: DataTypes.STRING(50),
     defaultValue: 'HYBRID',
-    validate: { isIn: [['HTTP', 'LORAWAN', 'MQTT', 'HYBRID']] }
+    validate: { isIn: [['HTTP', 'LORAWAN', 'MQTT', 'HYBRID', '4G']] }
+  },
+  device_type: {
+    type: DataTypes.STRING(32),
+    defaultValue: 'SENSOR',
+    allowNull: true,
+    validate: { isIn: [['SENSOR', 'GATEWAY']] }
+  },
+  parent_gateway_id: {
+    type: DataTypes.STRING(64),
+    allowNull: true
+  },
+  gateway_region: {
+    type: DataTypes.STRING(32),
+    allowNull: true
+  },
+  gateway_backhaul: {
+    type: DataTypes.STRING(32),
+    allowNull: true
+  },
+  gateway_antenna_gain_dbi: {
+    type: DataTypes.FLOAT,
+    allowNull: true
+  },
+  gateway_range_m: {
+    type: DataTypes.FLOAT,
+    allowNull: true
+  },
+  gateway_info: {
+    type: DataTypes.JSONB,
+    allowNull: true
   },
   asset_id: {
     type: DataTypes.STRING(64),

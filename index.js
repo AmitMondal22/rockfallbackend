@@ -70,8 +70,16 @@ initWebSocketServer(server);
 
 const ensureSchemaColumns = async () => {
   const statements = [
-    // devices columns
+    // devices columns (device role, 4G/LoRa, gateway info — all nullable/defaulted, safe for existing rows)
     'ALTER TABLE devices ADD COLUMN IF NOT EXISTS battery_mv INT',
+    "ALTER TABLE devices ADD COLUMN IF NOT EXISTS device_type VARCHAR(32) DEFAULT 'SENSOR'",
+    'ALTER TABLE devices ADD COLUMN IF NOT EXISTS parent_gateway_id VARCHAR(64)',
+    'ALTER TABLE devices ADD COLUMN IF NOT EXISTS gateway_region VARCHAR(32)',
+    'ALTER TABLE devices ADD COLUMN IF NOT EXISTS gateway_backhaul VARCHAR(32)',
+    'ALTER TABLE devices ADD COLUMN IF NOT EXISTS gateway_antenna_gain_dbi FLOAT',
+    'ALTER TABLE devices ADD COLUMN IF NOT EXISTS gateway_range_m FLOAT',
+    'ALTER TABLE devices ADD COLUMN IF NOT EXISTS gateway_info JSONB',
+    'ALTER TABLE devices DROP CONSTRAINT IF EXISTS devices_communication_type_check',
     'ALTER TABLE devices ADD COLUMN IF NOT EXISTS act_min_mg FLOAT',
     'ALTER TABLE devices ADD COLUMN IF NOT EXISTS act_min_time_ms INT',
     'ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_threshold_update TIMESTAMP WITH TIME ZONE',

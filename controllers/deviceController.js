@@ -123,6 +123,20 @@ const formatDevice = (device, latestTelemetry) => {
     id: plain.id,
     devEui: plain.dev_eui || null,
     dev_eui: plain.dev_eui || null,
+    deviceType: plain.device_type || 'SENSOR',
+    device_type: plain.device_type || 'SENSOR',
+    parentGatewayId: plain.parent_gateway_id || plain.gateway_id || null,
+    parent_gateway_id: plain.parent_gateway_id || null,
+    gatewayRegion: plain.gateway_region || null,
+    gateway_region: plain.gateway_region || null,
+    gatewayBackhaul: plain.gateway_backhaul || null,
+    gateway_backhaul: plain.gateway_backhaul || null,
+    gatewayAntennaGainDbi: toNumOrNull(plain.gateway_antenna_gain_dbi),
+    gateway_antenna_gain_dbi: toNumOrNull(plain.gateway_antenna_gain_dbi),
+    gatewayRangeM: toNumOrNull(plain.gateway_range_m),
+    gateway_range_m: toNumOrNull(plain.gateway_range_m),
+    gatewayInfo: plain.gateway_info || null,
+    gateway_info: plain.gateway_info || null,
     communicationType: plain.communication_type || null,
     communication_type: plain.communication_type || null,
     organizationId: plain.org_id,
@@ -206,6 +220,14 @@ const getAllDevices = async (req, res, next) => {
     if (req.query.project_id || req.query.projectId) {
       whereClause.project_id = req.query.project_id || req.query.projectId;
     }
+    if (req.query.device_type || req.query.deviceType) {
+      const dt = String(req.query.device_type || req.query.deviceType).toUpperCase();
+      if (dt === 'GATEWAY') {
+        whereClause.device_type = 'GATEWAY';
+      } else if (dt === 'SENSOR') {
+        whereClause[Op.or] = [{ device_type: 'SENSOR' }, { device_type: null }];
+      }
+    }
 
     const devices = await Device.findAll({
       where: whereClause,
@@ -235,7 +257,21 @@ const getAllDevices = async (req, res, next) => {
       });
     }
 
-    const formatted = devices.map(d => formatDevice(d, latestTelemetryMap.get(d.id)));
+    const formatted = devices.map(d => {
+      const fd = formatDevice(d, latestTelemetryMap.get(d.id));
+      if (fd.device_type === 'GATEWAY') {
+        const gwIds = [String(fd.id).toLowerCase(), fd.gateway_id ? String(fd.gateway_id).toLowerCase() : null, fd.dev_eui ? String(fd.dev_eui).toLowerCase() : null].filter(Boolean);
+        const connected = devices.filter(other => {
+          if (other.id === fd.id || other.device_type === 'GATEWAY') return false;
+          const p = other.parent_gateway_id ? String(other.parent_gateway_id).toLowerCase() : null;
+          const g = other.gateway_id ? String(other.gateway_id).toLowerCase() : null;
+          return (p && gwIds.includes(p)) || (g && gwIds.includes(g));
+        });
+        fd.connectedDeviceCount = connected.length;
+        fd.connectedDeviceIds = connected.map(c => c.id);
+      }
+      return fd;
+    });
     return res.json({ success: true, count: formatted.length, devices: formatted });
   } catch (error) {
     next(error);
@@ -275,6 +311,10 @@ const createDevice = async (req, res, next) => {
       id, _id, name, dev_eui, org_id, organizationId, location_id, locationId, location,
       asset_id, assetId, project_id, projectId, description,
       lat, lng, battery, csq, ratedLoadKn, rated_load_kn, communication_type,
+      device_type, deviceType, parent_gateway_id, parentGatewayId, gateway_id,
+      gateway_region, gatewayRegion, gateway_backhaul, gatewayBackhaul,
+      gateway_antenna_gain_dbi, gatewayAntennaGainDbi, gateway_range_m, gatewayRangeM,
+      gateway_info, gatewayInfo,
       motion_g, peak_g, rock_peak_g, rock_dur_ms, human_peak_max_g, human_dur_ms, human_peaks,
       act_min_mg, act_min_time_ms
     } = req.body;
@@ -318,10 +358,24 @@ const createDevice = async (req, res, next) => {
       }
     }
 
+    const finalDeviceType = String(device_type || deviceType || 'SENSOR').toUpperCase() === 'GATEWAY' ? 'GATEWAY' : 'SENSOR';
+    const finalParentGwId = finalDeviceType === 'SENSOR' ? cleanFk(parent_gateway_id ?? parentGatewayId) : null;
+    const finalGatewayId = finalDeviceType === 'GATEWAY'
+      ? (cleanFk(gateway_id) || finalDevEui || deviceId)
+      : (cleanFk(gateway_id) || finalParentGwId);
+
     const device = await Device.create({
       id: deviceId,
-      name: name || `Sensor ${deviceId}`,
+      name: name || (finalDeviceType === 'GATEWAY' ? `Gateway ${deviceId}` : `Sensor ${deviceId}`),
       dev_eui: finalDevEui,
+      device_type: finalDeviceType,
+      parent_gateway_id: finalParentGwId,
+      gateway_id: finalGatewayId,
+      gateway_region: cleanFk(gateway_region ?? gatewayRegion),
+      gateway_backhaul: cleanFk(gateway_backhaul ?? gatewayBackhaul),
+      gateway_antenna_gain_dbi: toNumOrNull(gateway_antenna_gain_dbi ?? gatewayAntennaGainDbi),
+      gateway_range_m: toNumOrNull(gateway_range_m ?? gatewayRangeM),
+      gateway_info: gateway_info ?? gatewayInfo ?? null,
       org_id: finalOrgId,
       project_id: finalProjectId,
       location_id: finalLocationId,
@@ -475,6 +529,10 @@ const updateDevice = async (req, res, next) => {
     const {
       name, location, location_id, locationId, asset_id, assetId, project_id, projectId,
       communication_type, status, dev_eui, org_id, organizationId,
+      device_type, deviceType, parent_gateway_id, parentGatewayId, gateway_id,
+      gateway_region, gatewayRegion, gateway_backhaul, gatewayBackhaul,
+      gateway_antenna_gain_dbi, gatewayAntennaGainDbi, gateway_range_m, gatewayRangeM,
+      gateway_info, gatewayInfo,
       description, lat, lng, battery, csq, ratedLoadKn, rated_load_kn
     } = req.body;
 
@@ -512,6 +570,34 @@ const updateDevice = async (req, res, next) => {
       device.rated_load_kn = rawLoad !== '' && rawLoad !== null ? Number(rawLoad) : null;
     }
     if (communication_type !== undefined) device.communication_type = communication_type;
+    if (device_type !== undefined || deviceType !== undefined) {
+      device.device_type = String(device_type || deviceType || 'SENSOR').toUpperCase() === 'GATEWAY' ? 'GATEWAY' : 'SENSOR';
+    }
+    if (parent_gateway_id !== undefined || parentGatewayId !== undefined) {
+      const nextParent = cleanFk(parent_gateway_id !== undefined ? parent_gateway_id : parentGatewayId);
+      device.parent_gateway_id = device.device_type === 'GATEWAY' ? null : nextParent;
+      if (device.device_type === 'SENSOR') {
+        device.gateway_id = nextParent;
+      }
+    }
+    if (gateway_id !== undefined) {
+      device.gateway_id = cleanFk(gateway_id);
+    }
+    if (gateway_region !== undefined || gatewayRegion !== undefined) {
+      device.gateway_region = cleanFk(gateway_region !== undefined ? gateway_region : gatewayRegion);
+    }
+    if (gateway_backhaul !== undefined || gatewayBackhaul !== undefined) {
+      device.gateway_backhaul = cleanFk(gateway_backhaul !== undefined ? gateway_backhaul : gatewayBackhaul);
+    }
+    if (gateway_antenna_gain_dbi !== undefined || gatewayAntennaGainDbi !== undefined) {
+      device.gateway_antenna_gain_dbi = toNumOrNull(gateway_antenna_gain_dbi !== undefined ? gateway_antenna_gain_dbi : gatewayAntennaGainDbi);
+    }
+    if (gateway_range_m !== undefined || gatewayRangeM !== undefined) {
+      device.gateway_range_m = toNumOrNull(gateway_range_m !== undefined ? gateway_range_m : gatewayRangeM);
+    }
+    if (gateway_info !== undefined || gatewayInfo !== undefined) {
+      device.gateway_info = gateway_info !== undefined ? gateway_info : gatewayInfo;
+    }
     if (status !== undefined) device.status = status;
     if (dev_eui !== undefined) device.dev_eui = cleanFk(dev_eui);
     if ((org_id !== undefined || organizationId !== undefined) && req.user?.role === 'SUPER_ADMIN') {
@@ -543,11 +629,10 @@ const updateDevice = async (req, res, next) => {
 
 const deleteDevice = async (req, res, next) => {
   try {
-    const allowedRoles = ['SUPER_ADMIN', 'ORG_ADMIN', 'PROJECT_ADMIN', 'PROJECT_USER'];
-    if (req.user && !allowedRoles.includes(req.user.role)) {
+    if (!req.user || req.user.role !== 'SUPER_ADMIN') {
       return res.status(403).json({
         success: false,
-        message: 'Access forbidden. Site, Location, and Asset users cannot delete devices. Only Project Admins, Organization Admins, or Super Admins can remove devices.'
+        message: 'Access forbidden. Only Super Admin can delete devices.'
       });
     }
 

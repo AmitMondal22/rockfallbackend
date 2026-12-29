@@ -20,6 +20,6 @@ router.get('/:id', deviceController.getDeviceById);
 router.put('/:id', authorize('SUPER_ADMIN', 'ORG_ADMIN', 'PROJECT_ADMIN', 'PROJECT_USER', 'LOCATION_USER', 'SITE_USER'), deviceController.updateDevice);
 router.put('/:id/location', authorize('SUPER_ADMIN', 'ORG_ADMIN', 'PROJECT_ADMIN', 'PROJECT_USER', 'LOCATION_USER', 'SITE_USER'), deviceController.updateDevice);
 router.put('/:id/threshold', authorize('SUPER_ADMIN', 'ORG_ADMIN', 'PROJECT_ADMIN', 'PROJECT_USER'), validate(updateDeviceThresholdSchema), deviceController.updateDeviceThreshold);
-router.delete('/:id', authorize('SUPER_ADMIN', 'ORG_ADMIN', 'PROJECT_ADMIN', 'PROJECT_USER'), deviceController.deleteDevice);
+router.delete('/:id', authorize('SUPER_ADMIN'), deviceController.deleteDevice);
 
 module.exports = router;
