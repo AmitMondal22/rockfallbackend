@@ -91,19 +91,40 @@ const getProjectById = async (req, res, next) => {
 
 const createProject = async (req, res, next) => {
   try {
-    const orgId = org_id || (req.user ? req.user.org_id : null);
+    const {
+      name,
+      description,
+      status,
+      client_name,
+      start_date,
+      end_date,
+      org_id,
+      organizationId
+    } = req.body || {};
+
+    if (!name || !String(name).trim()) {
+      return res.status(400).json({ success: false, message: 'Project name is required.' });
+    }
+
+    const rawOrgId = org_id || organizationId || (req.user ? req.user.org_id : null);
+    const orgId = rawOrgId ? String(rawOrgId).trim() : null;
     if (!orgId) {
       return res.status(400).json({ success: false, message: 'Organization ID (org_id) is required to create a project.' });
+    }
+
+    const orgExists = await Organization.findByPk(orgId);
+    if (!orgExists) {
+      return res.status(400).json({ success: false, message: `Selected organization "${orgId}" does not exist.` });
     }
 
     const projectId = `prj_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`;
     const project = await Project.create({
       id: projectId,
-      name,
+      name: String(name).trim(),
       org_id: orgId,
-      description,
+      description: description || null,
       status: status || 'ACTIVE',
-      client_name,
+      client_name: client_name || null,
       start_date: start_date ? new Date(start_date) : null,
       end_date: end_date ? new Date(end_date) : null
     });
