@@ -52,6 +52,10 @@ const Device = sequelize.define('Device', {
     type: DataTypes.FLOAT,
     allowNull: true
   },
+  battery_mv: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
   csq: {
     type: DataTypes.INTEGER,
     allowNull: true
@@ -114,6 +118,34 @@ const Device = sequelize.define('Device', {
   },
   f_port: {
     type: DataTypes.INTEGER,
+    allowNull: true
+  },
+  f_cnt: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
+  frequency: {
+    type: DataTypes.BIGINT,
+    allowNull: true
+  },
+  spreading_factor: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
+  bandwidth: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
+  dr: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
+  gateway_id: {
+    type: DataTypes.STRING(64),
+    allowNull: true
+  },
+  dev_addr: {
+    type: DataTypes.STRING(32),
     allowNull: true
   },
   last_packet_type: {

@@ -55,23 +55,26 @@ const parseCsq = (body = {}) => {
   return Number.isNaN(num) ? null : num;
 };
 
-const findOrCreateDevice = async ({ deviceId, devEui, deviceName, source, orgId, projectId, locationId }) => {
-  if (!deviceId && !devEui && !deviceName) return null;
+const findOrCreateDevice = async ({ deviceId, devEui, rawDevEui, deviceName, source, orgId, projectId, locationId, lat, lng }) => {
+  if (!deviceId && !devEui && !rawDevEui && !deviceName) return null;
 
   const cleanDevEui = devEui ? String(devEui).trim() : null;
+  const cleanRawDevEui = rawDevEui ? String(rawDevEui).trim() : null;
   const cleanDeviceId = deviceId ? String(deviceId).trim() : null;
   const cleanDeviceName = deviceName ? String(deviceName).trim() : null;
 
   let device = null;
 
-  // 1. Match dev_eui (exact then case-insensitive)
-  if (cleanDevEui) {
-    device = await Device.findOne({ where: { dev_eui: cleanDevEui } });
+  // 1. Match dev_eui (normalized hex OR raw base64, case-insensitive)
+  const devEuiCandidates = [...new Set([cleanDevEui, cleanRawDevEui].filter(Boolean))];
+  for (const candidate of devEuiCandidates) {
+    if (device) break;
+    device = await Device.findOne({ where: { dev_eui: candidate } });
     if (!device) {
       device = await Device.findOne({
         where: sequelize.where(
           sequelize.fn('LOWER', sequelize.col('dev_eui')),
-          cleanDevEui.toLowerCase()
+          candidate.toLowerCase()
         )
       });
     }
@@ -90,14 +93,15 @@ const findOrCreateDevice = async ({ deviceId, devEui, deviceName, source, orgId,
     }
   }
 
-  // 3. Match primary key id against devEui
-  if (!device && cleanDevEui) {
-    device = await Device.findByPk(cleanDevEui);
+  // 3. Match primary key id against devEui candidates
+  for (const candidate of devEuiCandidates) {
+    if (device) break;
+    device = await Device.findByPk(candidate);
     if (!device) {
       device = await Device.findOne({
         where: sequelize.where(
           sequelize.fn('LOWER', sequelize.col('id')),
-          cleanDevEui.toLowerCase()
+          candidate.toLowerCase()
         )
       });
     }
@@ -117,17 +121,22 @@ const findOrCreateDevice = async ({ deviceId, devEui, deviceName, source, orgId,
   }
 
   if (device) {
-    // Link dev_eui to existing device if it doesn't have one yet
+    // Link normalized hex dev_eui to existing device if it doesn't have one yet
     if (cleanDevEui && !device.dev_eui) {
       device.dev_eui = cleanDevEui;
       await device.save().catch((err) => {
         console.warn(`[Packet Device Link Warning] Could not set dev_eui=${cleanDevEui} on ${device.id}:`, err.message);
       });
     }
+    // Set gateway coords only if device has no coordinates yet
+    if ((device.lat === null || device.lat === undefined) && lat !== null && lng !== null) {
+      device.lat = lat;
+      device.lng = lng;
+    }
     return device;
   }
 
-  // Create new device (attach org/project/location if provided via query/body)
+  // Create new device (attach org/project/location & gateway coords if provided)
   const newId = String(cleanDeviceId || cleanDevEui || cleanDeviceName).slice(0, 64);
   const commType = ['HTTP', 'LORAWAN', 'MQTT', 'HYBRID'].includes(source) ? source : 'LORAWAN';
   device = await Device.create({
@@ -137,6 +146,8 @@ const findOrCreateDevice = async ({ deviceId, devEui, deviceName, source, orgId,
     org_id: orgId || null,
     project_id: projectId || null,
     location_id: locationId || null,
+    lat: lat !== null ? lat : null,
+    lng: lng !== null ? lng : null,
     communication_type: commType,
     status: 'ONLINE'
   });
@@ -145,15 +156,23 @@ const findOrCreateDevice = async ({ deviceId, devEui, deviceName, source, orgId,
   return device;
 };
 
-const buildRawPayload = ({ raw_base64, raw_hex, packet_type_code, flags_byte, f_port, rssi, snr, decoded }) => ({
+const buildRawPayload = ({ raw_base64, raw_hex, packet_type_code, flags_byte, packet_length, radio, decoded }) => ({
   ...decoded,
   packet_type_code,
   flags_byte,
+  packet_length,
   raw_base64,
   raw_hex,
-  f_port,
-  rssi,
-  snr
+  f_port: radio.f_port,
+  f_cnt: radio.f_cnt,
+  dr: radio.dr,
+  frequency: radio.frequency,
+  spreading_factor: radio.spreading_factor,
+  bandwidth: radio.bandwidth,
+  rssi: radio.rssi,
+  snr: radio.snr,
+  gateway_id: radio.gateway_id,
+  dev_addr: radio.dev_addr
 });
 
 /**
@@ -223,29 +242,32 @@ const ingestPacket = async (req, res, next) => {
       });
     }
 
-    const { decoded, raw_base64, raw_hex, packet_type_code, flags_byte } =
+    const { decoded, raw_base64, raw_hex, packet_type_code, flags_byte, packet_length } =
       decodePayloadWithMeta(base64Payload);
 
-    const { deviceId, devEui } = extractDeviceIdentifier(body, req.query || {});
+    const { deviceId, devEui, rawDevEui } = extractDeviceIdentifier(body, req.query || {});
     const deviceName = body.deviceInfo?.deviceName || body.device_info?.deviceName || body.deviceName || null;
     const orgId = req.query?.org_id || req.query?.orgId || body.org_id || body.organizationId || null;
     const projectId = req.query?.project_id || req.query?.projectId || body.project_id || body.projectId || null;
     const locationId = req.query?.location_id || req.query?.locationId || body.location_id || body.locationId || null;
-    const { f_port, rssi, snr } = extractRadioMeta(body);
+    const radio = extractRadioMeta(body);
+    const { f_port, f_cnt, dr, frequency, spreading_factor, bandwidth, rssi, snr, gateway_id, dev_addr, gateway_lat, gateway_lng } = radio;
     const source = resolveTelemetrySource(body);
     const receivedAt = parseReceivedAt(body);
-    const battery = parseBattery(body);
+    const bodyBattery = parseBattery(body);
+    const batteryMv = decoded.battery_mv ?? null;
+    const battery = bodyBattery !== null ? bodyBattery : (decoded.battery_v ?? null);
     const csq = parseCsq(body);
 
     console.log('------------------------------------------------------');
     console.log(
-      `[Packet Received] ${receivedAt.toISOString()} | source=${source} | deviceId=${deviceId || 'N/A'} | devEui=${devEui || 'N/A'} | name=${deviceName || 'N/A'} | fPort=${f_port ?? 'N/A'} | rssi=${rssi ?? 'N/A'} | snr=${snr ?? 'N/A'}`
+      `[Packet Received] ${receivedAt.toISOString()} | len=${packet_length}B | source=${source} | deviceId=${deviceId || 'N/A'} | devEui=${devEui || 'N/A'} | name=${deviceName || 'N/A'} | fPort=${f_port ?? 'N/A'} | fCnt=${f_cnt ?? 'N/A'} | rssi=${rssi ?? 'N/A'} | snr=${snr ?? 'N/A'} | batt_mv=${batteryMv ?? 'N/A'}`
     );
     console.log(`[Packet Raw] base64=${raw_base64} | hex=${raw_hex}`);
     console.log('[Packet Decoded]', JSON.stringify(decoded, null, 2));
     console.log('------------------------------------------------------');
 
-    if (!deviceId && !devEui && !deviceName) {
+    if (!deviceId && !devEui && !rawDevEui && !deviceName) {
       console.warn('[Packet Not Stored] Missing device_id, devEui, and deviceName. Keys:', Object.keys(body));
       return res.status(400).json({
         success: false,
@@ -256,11 +278,14 @@ const ingestPacket = async (req, res, next) => {
     const device = await findOrCreateDevice({
       deviceId,
       devEui,
+      rawDevEui,
       deviceName,
       source,
       orgId,
       projectId,
-      locationId
+      locationId,
+      lat: gateway_lat,
+      lng: gateway_lng
     });
 
     const effectiveBattery = battery !== null ? battery : null;
@@ -273,9 +298,8 @@ const ingestPacket = async (req, res, next) => {
       raw_hex,
       packet_type_code,
       flags_byte,
-      f_port,
-      rssi,
-      snr,
+      packet_length,
+      radio,
       decoded
     });
 
@@ -284,11 +308,13 @@ const ingestPacket = async (req, res, next) => {
       device_id: device.id,
       uid: device.id,
       battery: effectiveBattery,
+      battery_mv: batteryMv,
       csq: effectiveCsq,
       event_type: decoded.packet_type,
       version: decoded.version,
       packet_type_code,
       packet_type: decoded.packet_type,
+      packet_length,
       sequence: decoded.sequence,
       peak_g: decoded.peak_g ?? null,
       x_g: decoded.x_g ?? null,
@@ -315,8 +341,15 @@ const ingestPacket = async (req, res, next) => {
       invalid_captures: packet_type_code >= 4 ? (decoded.invalid_captures ?? null) : null,
       dropped_packets: decoded.dropped_packets ?? null,
       f_port,
+      f_cnt,
+      dr,
+      frequency,
+      spreading_factor,
+      bandwidth,
       rssi,
       snr,
+      gateway_id,
+      dev_addr,
       energy_g2: null,
       mean_g: null,
       raw_base64,
@@ -329,10 +362,18 @@ const ingestPacket = async (req, res, next) => {
     // Update existing Device parameters (keep CSQ separate from LoRaWAN RSSI)
     device.last_seen = receivedAt;
     if (battery !== null) device.battery = battery;
+    if (batteryMv !== null) device.battery_mv = batteryMv;
     if (csq !== null) device.csq = csq;
     if (rssi !== null) device.rssi = rssi;
     if (snr !== null) device.snr = snr;
     if (f_port !== null) device.f_port = f_port;
+    if (f_cnt !== null) device.f_cnt = f_cnt;
+    if (dr !== null) device.dr = dr;
+    if (frequency !== null) device.frequency = frequency;
+    if (spreading_factor !== null) device.spreading_factor = spreading_factor;
+    if (bandwidth !== null) device.bandwidth = bandwidth;
+    if (gateway_id !== null) device.gateway_id = gateway_id;
+    if (dev_addr !== null) device.dev_addr = dev_addr;
     device.last_packet_type = decoded.packet_type;
     device.last_sequence = decoded.sequence;
     device.x_g = decoded.x_g ?? null;
@@ -346,6 +387,7 @@ const ingestPacket = async (req, res, next) => {
       type: decoded.packet_type,
       packet_type: decoded.packet_type,
       packet_type_code,
+      packet_length,
       version: decoded.version,
       sequence: decoded.sequence,
       peak_g: decoded.peak_g,
@@ -354,6 +396,8 @@ const ingestPacket = async (req, res, next) => {
       z_g: decoded.z_g,
       roll_deg: decoded.roll_deg,
       pitch_deg: decoded.pitch_deg,
+      battery: effectiveBattery,
+      battery_mv: batteryMv,
       duration_ms: packet_type_code <= 3 ? decoded.motion_duration_ms : null,
       motion_duration_ms: packet_type_code <= 3 ? decoded.motion_duration_ms : null,
       peaks: packet_type_code <= 3 ? decoded.peak_crossings : null,
@@ -365,8 +409,15 @@ const ingestPacket = async (req, res, next) => {
       dropped_packets: decoded.dropped_packets,
       flags_byte,
       f_port,
+      f_cnt,
+      dr,
+      frequency,
+      spreading_factor,
+      bandwidth,
       rssi,
       snr,
+      gateway_id,
+      dev_addr,
       raw_hex,
       raw_base64,
       flags: {

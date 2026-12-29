@@ -17,9 +17,37 @@ class PayloadDecodeError extends Error {
 const BASE64_REGEX = /^[A-Za-z0-9+/]+={0,2}$/;
 
 /**
- * Decode a 21-byte v2 base64 sensor payload into structured fields and metadata.
+ * Decode a base64-encoded binary ID (e.g. ChirpStack v3 devEUI, gatewayID, devAddr) to lowercase hex.
+ * If already hex, returns normalized lowercase hex.
+ */
+function normalizeBinaryId(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+
+  const stripped = trimmed.replace(/[:\-\s]/g, '');
+  // Already 16-char (EUI-64) or 8-char (DevAddr) hex string
+  if (/^[0-9a-fA-F]+$/.test(stripped) && (stripped.length === 16 || stripped.length === 8)) {
+    return stripped.toLowerCase();
+  }
+
+  // ChirpStack v3 sends devEUI / gatewayID (8 bytes) and devAddr (4 bytes) as base64
+  if (trimmed.length % 4 === 0 && BASE64_REGEX.test(trimmed)) {
+    const buf = Buffer.from(trimmed, 'base64');
+    if (buf.length === 8 || buf.length === 4) {
+      return buf.toString('hex').toLowerCase();
+    }
+  }
+
+  return trimmed;
+}
+
+/**
+ * Decode a 21-byte or 23-byte v2 base64 sensor payload into structured fields and metadata.
+ * - 21 bytes: standard v2 packet (version, type, flags, seq, peak_g, x/y/z, roll/pitch, event/status fields, dropped_packets)
+ * - 23 bytes: standard v2 packet + 2-byte big-endian trailing uint16 (battery_mv / battery_v)
  * @param {string} base64Payload
- * @returns {{ decoded: object, raw_base64: string, raw_hex: string, packet_type_code: number, flags_byte: number }}
+ * @returns {{ decoded: object, raw_base64: string, raw_hex: string, packet_type_code: number, flags_byte: number, packet_length: number }}
  */
 function decodePayloadWithMeta(base64Payload) {
   if (typeof base64Payload !== 'string') {
@@ -37,8 +65,8 @@ function decodePayloadWithMeta(base64Payload) {
 
   const b = Buffer.from(normalized, 'base64');
 
-  if (b.length !== 21) {
-    throw new PayloadDecodeError(`Invalid packet length: ${b.length} (expected 21 bytes)`);
+  if (b.length !== 21 && b.length !== 23) {
+    throw new PayloadDecodeError(`Invalid packet length: ${b.length} (expected 21 or 23 bytes)`);
   }
 
   const version = b[0] >> 4;
@@ -98,12 +126,20 @@ function decodePayloadWithMeta(base64Payload) {
     }
   }
 
+  // Optional 2-byte trailing uint16BE in 23-byte packets (battery voltage in mV)
+  if (b.length === 23) {
+    const batteryMv = b.readUInt16BE(21);
+    data.battery_mv = batteryMv;
+    data.battery_v = batteryMv / 1000;
+  }
+
   return {
     decoded: data,
     raw_base64: normalized,
     raw_hex: b.toString('hex'),
     packet_type_code: type,
-    flags_byte: flags
+    flags_byte: flags,
+    packet_length: b.length
   };
 }
 
@@ -159,7 +195,7 @@ function extractDeviceIdentifier(body = {}, query = {}) {
     body.object?.deviceId ||
     null;
 
-  const devEui =
+  const rawDevEui =
     query.dev_eui ||
     query.devEUI ||
     query.devEui ||
@@ -180,15 +216,23 @@ function extractDeviceIdentifier(body = {}, query = {}) {
 
   return {
     deviceId: deviceId ? String(deviceId).trim() : null,
-    devEui: devEui ? String(devEui).trim() : null
+    devEui: rawDevEui ? normalizeBinaryId(String(rawDevEui)) : null,
+    rawDevEui: rawDevEui ? String(rawDevEui).trim() : null
   };
 }
 
 /**
- * Extract optional LoRaWAN radio metadata from request body.
+ * Extract optional LoRaWAN radio & frame metadata from ChirpStack v3/v4, TTN, or direct bodies.
  */
 function extractRadioMeta(body = {}) {
   const fPort = body.f_port ?? body.fPort ?? body.uplink_message?.f_port ?? null;
+  const fCnt = body.f_cnt ?? body.fCnt ?? body.uplink_message?.f_cnt ?? null;
+  const dr = body.dr ?? null;
+  const frequency = body.txInfo?.frequency ?? body.uplink_message?.settings?.frequency ?? null;
+  const modInfo = body.txInfo?.loRaModulationInfo || body.txInfo?.modulation?.lora || body.uplink_message?.settings?.data_rate?.lora || null;
+  const spreadingFactor = modInfo?.spreadingFactor ?? modInfo?.spreading_factor ?? null;
+  const bandwidth = modInfo?.bandwidth ?? null;
+
   const rxInfo = Array.isArray(body.rxInfo) ? body.rxInfo[0] : null;
   const rxMeta = Array.isArray(body.uplink_message?.rx_metadata)
     ? body.uplink_message.rx_metadata[0]
@@ -196,21 +240,38 @@ function extractRadioMeta(body = {}) {
 
   const rawRssi = body.rssi ?? rxInfo?.rssi ?? rxMeta?.rssi ?? null;
   const rawSnr = body.snr ?? rxInfo?.snr ?? rxInfo?.loRaSNR ?? rxMeta?.snr ?? null;
+  const rawGatewayId = rxInfo?.gatewayID ?? rxInfo?.gatewayId ?? rxMeta?.gateway_ids?.gateway_id ?? null;
+  const rawDevAddr = body.devAddr ?? body.dev_addr ?? body.end_device_ids?.dev_addr ?? null;
 
-  const parsedFPort = fPort !== null && !Number.isNaN(Number(fPort)) ? parseInt(fPort, 10) : null;
-  const parsedRssi = rawRssi !== null && !Number.isNaN(Number(rawRssi)) ? parseInt(rawRssi, 10) : null;
-  const parsedSnr = rawSnr !== null && !Number.isNaN(Number(rawSnr)) ? parseFloat(rawSnr) : null;
+  const locLat = rxInfo?.location?.latitude ?? rxMeta?.location?.latitude ?? null;
+  const locLng = rxInfo?.location?.longitude ?? rxMeta?.location?.longitude ?? null;
+  const parsedLat = locLat !== null && !Number.isNaN(Number(locLat)) ? parseFloat(locLat) : null;
+  const parsedLng = locLng !== null && !Number.isNaN(Number(locLng)) ? parseFloat(locLng) : null;
+  const hasValidLoc = parsedLat !== null && parsedLng !== null && !(parsedLat === 0 && parsedLng === 0);
+
+  const parseIntOrNull = (v) => (v !== null && v !== undefined && v !== '' && !Number.isNaN(Number(v)) ? parseInt(v, 10) : null);
+  const parseFloatOrNull = (v) => (v !== null && v !== undefined && v !== '' && !Number.isNaN(Number(v)) ? parseFloat(v) : null);
 
   return {
-    f_port: parsedFPort,
-    rssi: parsedRssi,
-    snr: parsedSnr
+    f_port: parseIntOrNull(fPort),
+    f_cnt: parseIntOrNull(fCnt),
+    dr: parseIntOrNull(dr),
+    frequency: parseIntOrNull(frequency),
+    spreading_factor: parseIntOrNull(spreadingFactor),
+    bandwidth: parseIntOrNull(bandwidth),
+    rssi: parseIntOrNull(rawRssi),
+    snr: parseFloatOrNull(rawSnr),
+    gateway_id: rawGatewayId ? normalizeBinaryId(String(rawGatewayId)) : null,
+    dev_addr: rawDevAddr ? normalizeBinaryId(String(rawDevAddr)) : null,
+    gateway_lat: hasValidLoc ? parsedLat : null,
+    gateway_lng: hasValidLoc ? parsedLng : null
   };
 }
 
 module.exports = {
   PACKET_TYPES,
   PayloadDecodeError,
+  normalizeBinaryId,
   decodePayload,
   decodePayloadWithMeta,
   extractBase64Payload,

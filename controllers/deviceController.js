@@ -47,11 +47,20 @@ const formatDevice = (device, latestTelemetry) => {
   const storedEvent = (plain.last_event && typeof plain.last_event === 'object') ? plain.last_event : {};
 
   const rawLastSeen = plain.last_seen || (lt && lt.timestamp) || null;
-  const rawBattery = toNumOrNull(pickDefined(plain.battery, lt?.battery));
+  const rawBattery = toNumOrNull(pickDefined(plain.battery, lt?.battery, ltRaw.battery_v, storedEvent.battery));
+  const rawBatteryMv = toNumOrNull(pickDefined(plain.battery_mv, lt?.battery_mv, ltRaw.battery_mv, storedEvent.battery_mv));
   const rawCsq = toNumOrNull(pickDefined(plain.csq, lt?.csq));
   const rawRssi = toNumOrNull(pickDefined(plain.rssi, lt?.rssi, ltRaw.rssi, storedEvent.rssi));
   const rawSnr = toNumOrNull(pickDefined(plain.snr, lt?.snr, ltRaw.snr, storedEvent.snr));
   const rawFPort = toNumOrNull(pickDefined(plain.f_port, lt?.f_port, ltRaw.f_port, storedEvent.f_port));
+  const rawFCnt = toNumOrNull(pickDefined(plain.f_cnt, lt?.f_cnt, ltRaw.f_cnt, storedEvent.f_cnt));
+  const rawFrequency = toNumOrNull(pickDefined(plain.frequency, lt?.frequency, ltRaw.frequency, storedEvent.frequency));
+  const rawSF = toNumOrNull(pickDefined(plain.spreading_factor, lt?.spreading_factor, ltRaw.spreading_factor, storedEvent.spreading_factor));
+  const rawBandwidth = toNumOrNull(pickDefined(plain.bandwidth, lt?.bandwidth, ltRaw.bandwidth, storedEvent.bandwidth));
+  const rawDr = toNumOrNull(pickDefined(plain.dr, lt?.dr, ltRaw.dr, storedEvent.dr));
+  const rawGatewayId = pickDefined(plain.gateway_id, lt?.gateway_id, ltRaw.gateway_id, storedEvent.gateway_id);
+  const rawDevAddr = pickDefined(plain.dev_addr, lt?.dev_addr, ltRaw.dev_addr, storedEvent.dev_addr);
+  const rawPacketLength = toNumOrNull(pickDefined(lt?.packet_length, ltRaw.packet_length, storedEvent.packet_length));
   const rawPacketType = pickDefined(plain.last_packet_type, lt?.packet_type, ltRaw.packet_type, storedEvent.packet_type, lt?.event_type, storedEvent.type);
   const rawSequence = toNumOrNull(pickDefined(plain.last_sequence, lt?.sequence, ltRaw.sequence, storedEvent.sequence));
   const rawXG = toNumOrNull(pickDefined(plain.x_g, lt?.x_g, ltRaw.x_g, storedEvent.x_g));
@@ -88,6 +97,16 @@ const formatDevice = (device, latestTelemetry) => {
     energy_g2: toNumOrNull(pickDefined(storedEvent.energy_g2, lt?.energy_g2)),
     mean_g: toNumOrNull(pickDefined(storedEvent.mean_g, lt?.mean_g)),
     f_port: rawFPort,
+    f_cnt: rawFCnt,
+    frequency: rawFrequency,
+    spreading_factor: rawSF,
+    bandwidth: rawBandwidth,
+    dr: rawDr,
+    gateway_id: rawGatewayId,
+    dev_addr: rawDevAddr,
+    packet_length: rawPacketLength,
+    battery: rawBattery,
+    battery_mv: rawBatteryMv,
     rssi: rawRssi,
     snr: rawSnr,
     flags_byte: toNumOrNull(pickDefined(storedEvent.flags_byte, lt?.flags_byte, ltRaw.flags_byte)),
@@ -116,10 +135,19 @@ const formatDevice = (device, latestTelemetry) => {
     lat: plain.lat !== null && plain.lat !== undefined ? Number(plain.lat) : null,
     lng: plain.lng !== null && plain.lng !== undefined ? Number(plain.lng) : null,
     battery: rawBattery,
+    battery_mv: rawBatteryMv,
     csq: rawCsq,
     rssi: rawRssi,
     snr: rawSnr,
     f_port: rawFPort,
+    f_cnt: rawFCnt,
+    frequency: rawFrequency,
+    spreading_factor: rawSF,
+    bandwidth: rawBandwidth,
+    dr: rawDr,
+    gateway_id: rawGatewayId,
+    dev_addr: rawDevAddr,
+    packet_length: rawPacketLength,
     lastPacketType: rawPacketType,
     last_packet_type: rawPacketType,
     lastSequence: rawSequence,
