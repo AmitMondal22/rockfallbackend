@@ -289,12 +289,19 @@ const createDevice = async (req, res, next) => {
       return res.status(400).json({ success: false, message: `Device with ID ${deviceId} already exists. Please choose another unique hardware ID.` });
     }
 
-    let finalOrgId = org_id || organizationId || (req.user ? req.user.org_id : null);
-    let finalLocationId = location_id || locationId || null;
-    let finalProjectId = project_id || projectId || null;
-    const finalAssetId = asset_id || assetId || null;
+    const cleanFk = (val) => {
+      if (val === undefined || val === null) return null;
+      const s = String(val).trim();
+      return s === '' ? null : s;
+    };
 
-    // If attached to a Asset, auto-resolve location and project if not provided
+    let finalOrgId = cleanFk(org_id ?? organizationId) || (req.user ? req.user.org_id : null);
+    let finalLocationId = cleanFk(location_id ?? locationId);
+    let finalProjectId = cleanFk(project_id ?? projectId);
+    const finalAssetId = cleanFk(asset_id ?? assetId);
+    const finalDevEui = cleanFk(dev_eui);
+
+    // If attached to an Asset, auto-resolve location and project if not provided
     if (finalAssetId) {
       const asset = await Asset.findByPk(finalAssetId);
       if (asset) {
@@ -304,10 +311,17 @@ const createDevice = async (req, res, next) => {
       }
     }
 
+    if (finalLocationId) {
+      const locExists = await Location.findByPk(finalLocationId);
+      if (!locExists) {
+        return res.status(400).json({ success: false, message: `Selected location (${finalLocationId}) does not exist.` });
+      }
+    }
+
     const device = await Device.create({
       id: deviceId,
       name: name || `Sensor ${deviceId}`,
-      dev_eui: dev_eui || null,
+      dev_eui: finalDevEui,
       org_id: finalOrgId,
       project_id: finalProjectId,
       location_id: finalLocationId,
@@ -464,25 +478,53 @@ const updateDevice = async (req, res, next) => {
       description, lat, lng, battery, csq, ratedLoadKn, rated_load_kn
     } = req.body;
 
+    const cleanFk = (val) => {
+      if (val === undefined || val === null) return null;
+      const s = String(val).trim();
+      return s === '' ? null : s;
+    };
+
     if (name !== undefined) device.name = name;
     if (location !== undefined) device.location = location;
-    if (location_id !== undefined || locationId !== undefined) device.location_id = location_id || locationId;
-    if (asset_id !== undefined || assetId !== undefined) device.asset_id = asset_id || assetId;
-    if (project_id !== undefined || projectId !== undefined) device.project_id = project_id || projectId;
+    if (location_id !== undefined || locationId !== undefined) {
+      const nextLocId = cleanFk(location_id !== undefined ? location_id : locationId);
+      if (nextLocId) {
+        const locExists = await Location.findByPk(nextLocId);
+        if (!locExists) {
+          return res.status(400).json({ success: false, message: `Selected location (${nextLocId}) does not exist.` });
+        }
+      }
+      device.location_id = nextLocId;
+    }
+    if (asset_id !== undefined || assetId !== undefined) {
+      device.asset_id = cleanFk(asset_id !== undefined ? asset_id : assetId);
+    }
+    if (project_id !== undefined || projectId !== undefined) {
+      device.project_id = cleanFk(project_id !== undefined ? project_id : projectId);
+    }
     if (description !== undefined) device.description = description;
     if (lat !== undefined) device.lat = lat !== '' && lat !== null ? parseFloat(lat) : null;
     if (lng !== undefined) device.lng = lng !== '' && lng !== null ? parseFloat(lng) : null;
-    if (battery !== undefined) device.battery = battery !== null ? parseFloat(battery) : null;
-    if (csq !== undefined) device.csq = csq !== null ? parseInt(csq) : null;
-    if (rated_load_kn !== undefined || ratedLoadKn !== undefined) device.rated_load_kn = rated_load_kn !== undefined ? rated_load_kn : ratedLoadKn;
+    if (battery !== undefined) device.battery = battery !== null && battery !== '' ? parseFloat(battery) : null;
+    if (csq !== undefined) device.csq = csq !== null && csq !== '' ? parseInt(csq, 10) : null;
+    if (rated_load_kn !== undefined || ratedLoadKn !== undefined) {
+      const rawLoad = rated_load_kn !== undefined ? rated_load_kn : ratedLoadKn;
+      device.rated_load_kn = rawLoad !== '' && rawLoad !== null ? Number(rawLoad) : null;
+    }
     if (communication_type !== undefined) device.communication_type = communication_type;
     if (status !== undefined) device.status = status;
-    if (dev_eui !== undefined) device.dev_eui = dev_eui;
+    if (dev_eui !== undefined) device.dev_eui = cleanFk(dev_eui);
     if ((org_id !== undefined || organizationId !== undefined) && req.user?.role === 'SUPER_ADMIN') {
-      device.org_id = org_id || organizationId;
+      device.org_id = cleanFk(org_id !== undefined ? org_id : organizationId);
     }
 
     await device.save();
+
+    const latestTelemetry = await Telemetry.findOne({
+      where: { device_id: device.id },
+      order: [['timestamp', 'DESC']],
+      raw: true
+    }).catch(() => null);
 
     const refreshed = await Device.findByPk(device.id, {
       include: [
@@ -493,7 +535,7 @@ const updateDevice = async (req, res, next) => {
       ]
     });
 
-    return res.json({ success: true, message: 'Device updated successfully', device: formatDevice(refreshed) });
+    return res.json({ success: true, message: 'Device updated successfully', device: formatDevice(refreshed, latestTelemetry) });
   } catch (error) {
     next(error);
   }
