@@ -18,8 +18,10 @@ router.get('/:id/available-devices', assetController.getAvailableDevices);
 router.put('/:assetId/devices/:deviceId', assetController.attachDevice);
 router.delete('/:assetId/devices/:deviceId', authorize('SUPER_ADMIN', 'ORG_ADMIN', 'PROJECT_ADMIN', 'PROJECT_USER'), assetController.detachDevice);
 
-// Analysis & 3D Scene endpoints (registered BEFORE :id)
+// Analysis, Images & 3D Scene endpoints (registered BEFORE :id)
 router.get('/:id/analysis', assetController.getAssetAnalysis);
+router.post('/:id/images', authorize('SUPER_ADMIN', 'ORG_ADMIN', 'PROJECT_ADMIN', 'PROJECT_USER', 'LOCATION_USER', 'SITE_USER'), assetController.uploadAssetImages);
+router.delete('/:id/images/:imageId', authorize('SUPER_ADMIN', 'ORG_ADMIN', 'PROJECT_ADMIN', 'PROJECT_USER', 'LOCATION_USER', 'SITE_USER'), assetController.deleteAssetImage);
 router.get('/:id/scene3d', assetController.getAssetScene3D);
 router.put('/:id/scene3d', authorize('SUPER_ADMIN', 'ORG_ADMIN', 'PROJECT_ADMIN', 'PROJECT_USER', 'LOCATION_USER', 'SITE_USER'), assetController.saveAssetScene3D);
 

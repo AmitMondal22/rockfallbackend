@@ -1,5 +1,57 @@
+const fs = require('fs');
+const path = require('path');
 const { Asset, Device, Telemetry, Organization, Location, Project } = require('../db/models');
 const { Op } = require('sequelize');
+
+const ASSET_UPLOAD_DIR = path.join(__dirname, '..', 'uploads', 'assets');
+const ALLOWED_IMAGE_EXT = { jpeg: 'jpg', jpg: 'jpg', png: 'png', webp: 'webp', gif: 'gif' };
+const MAX_ASSET_IMAGE_BYTES = 8 * 1024 * 1024;
+
+const saveAssetImageFile = (assetId, rawDataUrl, caption = '') => {
+  if (!rawDataUrl || typeof rawDataUrl !== 'string') return null;
+  const trimmed = rawDataUrl.trim();
+  if (!trimmed) return null;
+
+  // Already an uploaded URL — keep metadata entry
+  if (trimmed.startsWith('/uploads/') || trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    return {
+      id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      url: trimmed,
+      caption: String(caption || '').trim().slice(0, 200),
+      uploadedAt: new Date().toISOString()
+    };
+  }
+
+  const matches = trimmed.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/);
+  if (!matches) return null;
+  const rawType = matches[1].toLowerCase();
+  const ext = ALLOWED_IMAGE_EXT[rawType];
+  if (!ext) {
+    throw new Error(`Unsupported image format "${rawType}". Allowed: JPG, PNG, WEBP, GIF.`);
+  }
+
+  const buffer = Buffer.from(matches[2], 'base64');
+  if (!buffer.length || buffer.length > MAX_ASSET_IMAGE_BYTES) {
+    throw new Error('Image size must be between 1 byte and 8 MB.');
+  }
+
+  if (!fs.existsSync(ASSET_UPLOAD_DIR)) {
+    fs.mkdirSync(ASSET_UPLOAD_DIR, { recursive: true });
+  }
+
+  const safeAssetId = String(assetId || 'asset').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const id = `img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const filename = `${safeAssetId}_${id}.${ext}`;
+  fs.writeFileSync(path.join(ASSET_UPLOAD_DIR, filename), buffer);
+
+  return {
+    id,
+    url: `/uploads/assets/${filename}`,
+    filename,
+    caption: String(caption || '').trim().slice(0, 200),
+    uploadedAt: new Date().toISOString()
+  };
+};
 
 const segmentDistance = (a, b) => {
   const toRadians = (deg) => deg * Math.PI / 180;
@@ -751,6 +803,102 @@ const saveAssetScene3D = async (req, res, next) => {
   }
 };
 
+// POST /api/assets/:id/images — Upload one or more images for an asset
+const uploadAssetImages = async (req, res, next) => {
+  try {
+    const asset = await Asset.findByPk(req.params.id);
+    if (!asset) {
+      return res.status(404).json({ success: false, message: 'Asset not found.' });
+    }
+
+    const incoming = Array.isArray(req.body?.images)
+      ? req.body.images
+      : (req.body?.image || req.body?.dataUrl ? [{ dataUrl: req.body.image || req.body.dataUrl, caption: req.body.caption }] : []);
+
+    if (incoming.length === 0) {
+      return res.status(400).json({ success: false, message: 'No images provided. Send { images: [{ dataUrl, caption }] }.' });
+    }
+    if (incoming.length > 20) {
+      return res.status(400).json({ success: false, message: 'Maximum 20 images can be uploaded at once.' });
+    }
+
+    const added = [];
+    for (const item of incoming) {
+      const dataUrl = typeof item === 'string' ? item : (item?.dataUrl || item?.data || item?.url);
+      const caption = typeof item === 'object' ? (item?.caption || '') : '';
+      const saved = saveAssetImageFile(asset.id, dataUrl, caption);
+      if (saved) added.push(saved);
+    }
+
+    if (added.length === 0) {
+      return res.status(400).json({ success: false, message: 'No valid images found (JPG, PNG, WEBP, or GIF).' });
+    }
+
+    const existingMeta = asset.metadata && typeof asset.metadata === 'object' ? asset.metadata : {};
+    const existingImages = Array.isArray(existingMeta.images) ? existingMeta.images : [];
+    const nextImages = [...existingImages, ...added];
+
+    asset.metadata = {
+      ...existingMeta,
+      images: nextImages
+    };
+    await asset.save();
+
+    return res.status(201).json({
+      success: true,
+      message: `${added.length} image(s) uploaded successfully.`,
+      added,
+      images: nextImages
+    });
+  } catch (error) {
+    if (error.message && /Unsupported image format|Image size must/.test(error.message)) {
+      return res.status(400).json({ success: false, message: error.message });
+    }
+    return next(error);
+  }
+};
+
+// DELETE /api/assets/:id/images/:imageId — Remove an image from an asset
+const deleteAssetImage = async (req, res, next) => {
+  try {
+    const asset = await Asset.findByPk(req.params.id);
+    if (!asset) {
+      return res.status(404).json({ success: false, message: 'Asset not found.' });
+    }
+
+    const existingMeta = asset.metadata && typeof asset.metadata === 'object' ? asset.metadata : {};
+    const existingImages = Array.isArray(existingMeta.images) ? existingMeta.images : [];
+    const target = existingImages.find(img => img && img.id === req.params.imageId);
+    if (!target) {
+      return res.status(404).json({ success: false, message: 'Image not found on this asset.' });
+    }
+
+    const nextImages = existingImages.filter(img => img && img.id !== req.params.imageId);
+    asset.metadata = {
+      ...existingMeta,
+      images: nextImages
+    };
+    await asset.save();
+
+    // Remove disk file safely (ignore if external URL or already gone)
+    if (target.url && String(target.url).startsWith('/uploads/assets/')) {
+      const safeName = path.basename(String(target.url));
+      const fullPath = path.join(ASSET_UPLOAD_DIR, safeName);
+      if (fs.existsSync(fullPath)) {
+        try { fs.unlinkSync(fullPath); } catch (_) {}
+      }
+    }
+
+    return res.json({
+      success: true,
+      message: 'Image removed successfully.',
+      images: nextImages
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 module.exports = {
   getInventory,
   getAssetById,
@@ -763,5 +911,7 @@ module.exports = {
   getDeviceAsset,
   getAssetAnalysis,
   getAssetScene3D,
-  saveAssetScene3D
+  saveAssetScene3D,
+  uploadAssetImages,
+  deleteAssetImage
 };

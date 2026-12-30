@@ -21,8 +21,8 @@ const corsOptions = {
 };
 app.use(cors(corsOptions));
 app.options('*', cors(corsOptions));
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(express.json({ limit: '25mb' }));
+app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 
 // Request Logging
 app.use((req, res, next) => {
@@ -48,10 +48,14 @@ app.get('/api/new/4G2', handleHttpGetTelemetry);
 const path = require('path');
 
 // Ensure uploads directories exist
-const uploadDir = path.join(__dirname, 'uploads', 'logos');
 const fs = require('fs');
+const uploadDir = path.join(__dirname, 'uploads', 'logos');
+const assetUploadDir = path.join(__dirname, 'uploads', 'assets');
 if (!fs.existsSync(uploadDir)) {
   fs.mkdirSync(uploadDir, { recursive: true });
+}
+if (!fs.existsSync(assetUploadDir)) {
+  fs.mkdirSync(assetUploadDir, { recursive: true });
 }
 
 // Serve static uploads
